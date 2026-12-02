@@ -15,6 +15,10 @@ use crate::openui::{
 };
 use crate::view::ImageState;
 
+/// What makes a short text Markdown where react-ui's InlineMarkdownRenderer draws it: without
+/// any of these it's drawn as the plain text it is.
+const INLINE_MARKS: [char; 5] = ['*', '_', '`', '[', '~'];
+
 /// A glyph the card draws with lines of its own.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Glyph {
@@ -143,7 +147,12 @@ impl Draw<'_, '_> {
     }
 
     /// A card's title and subtitle.
-    pub fn header(&mut self, title: Option<&str>, subtitle: Option<&str>) -> AnyElement {
+    pub fn header(
+        &mut self,
+        title: Option<&str>,
+        subtitle: Option<&str>,
+        path: &str,
+    ) -> AnyElement {
         let t = self.t;
         div()
             .w_full()
@@ -153,23 +162,26 @@ impl Draw<'_, '_> {
             .gap(self.px(t.space.xs))
             .mb(self.px(4.))
             .when_some(title, |d, s| {
-                d.child(
-                    self.text(
+                let el = self
+                    .text(
                         s.to_string(),
                         t.text.heading,
                         t.colors.text,
                         t.text.semibold,
                     )
-                    .line_height(self.px(t.text.heading * 1.25)),
-                )
+                    .line_height(self.px(t.text.heading * 1.25));
+                let copy = self.copy_target(s, false);
+                d.child(self.value(el, copy, &format!("{path}.t"), StyleRefinement::default()))
             })
             .when_some(subtitle, |d, s| {
-                d.child(self.text(
+                let el = self.text(
                     s.to_string(),
                     t.text.md,
                     t.colors.text_muted,
                     self.regular(),
-                ))
+                );
+                let copy = self.copy_target(s, false);
+                d.child(self.value(el, copy, &format!("{path}.s"), StyleRefinement::default()))
             })
             .into_any_element()
     }
@@ -181,23 +193,23 @@ impl Draw<'_, '_> {
         path: &str,
     ) -> AnyElement {
         let t = self.t;
-        let heading = self.inline_text(
+        let heading = self.inline_value(
             heading,
             t.text.md,
             t.colors.text,
             t.text.medium,
             &format!("{path}.h"),
-            true,
+            StyleRefinement::default(),
         );
         let regular = self.regular();
         let description = description.map(|s| {
-            self.inline_text(
+            self.inline_value(
                 s,
                 t.text.md,
                 t.colors.text_muted,
                 regular,
                 &format!("{path}.d"),
-                true,
+                StyleRefinement::default(),
             )
         });
         div()
@@ -217,7 +229,7 @@ impl Draw<'_, '_> {
     /// and a link goes to the host as an event. The text takes the card's colour from around
     /// it, and everything else (links, markers, lines, code, the selection) the card's theme.
     pub fn markdown(&mut self, md: &str, size: f32, weight: f32, path: &str) -> Div {
-        self.markdown_with(md, size, weight, path, true)
+        self.markdown_with(md, size, weight, path, true, true)
     }
 
     /// A short text as react-ui's `InlineMarkdownRenderer` draws one (an inline header, an
@@ -233,13 +245,47 @@ impl Draw<'_, '_> {
         path: &str,
         selectable: bool,
     ) -> Div {
-        if !s.contains(['*', '_', '`', '[', '~']) {
+        if !s.contains(INLINE_MARKS) {
             return self.text(s.to_string(), size, color, weight);
         }
-        self.markdown_with(s, size, weight, path, selectable)
+        self.markdown_with(s, size, weight, path, selectable, true)
             .text_color(color)
     }
 
+    /// A short text value through [`inline_text`](Self::inline_text), selectable, that copies
+    /// when the host says it's something to copy ([`value`](Self::value)). Then a press on it
+    /// is the copy's: it isn't selectable, and an address GitHub's Markdown made a link of
+    /// (an email address) is drawn as one but not opened.
+    pub fn inline_value(
+        &mut self,
+        s: &str,
+        size: f32,
+        color: Hsla,
+        weight: f32,
+        path: &str,
+        outer: StyleRefinement,
+    ) -> AnyElement {
+        let copy = self.copy_target(s, true);
+        let el = if copy.is_some() && s.contains(INLINE_MARKS) {
+            self.markdown_with(s, size, weight, path, false, false)
+                .text_color(color)
+        } else {
+            self.inline_text(s, size, color, weight, path, copy.is_none())
+        };
+        self.value(el, copy, path, outer)
+    }
+
+    /// Markdown that copies when the host says it's something to copy (an address written as
+    /// a TextContent): [`markdown`](Self::markdown), and then neither selectable nor opening
+    /// a link made of an address, as [`inline_value`](Self::inline_value).
+    pub fn markdown_value(&mut self, md: &str, size: f32, weight: f32, path: &str) -> AnyElement {
+        let copy = self.copy_target(md, true);
+        let plain = copy.is_none();
+        let el = self.markdown_with(md, size, weight, path, plain, plain);
+        self.value(el, copy, path, StyleRefinement::default())
+    }
+
+    /// Markdown through gpui-core's text view; `links` hands a pressed link to the host.
     fn markdown_with(
         &mut self,
         md: &str,
@@ -247,6 +293,7 @@ impl Draw<'_, '_> {
         weight: f32,
         path: &str,
         selectable: bool,
+        links: bool,
     ) -> Div {
         let t = self.t;
         let rem = self.window.rem_size();
@@ -355,9 +402,11 @@ impl Draw<'_, '_> {
         let text = TextView::markdown(self.id(&format!("{path}.md")), md.to_string())
             .style(style)
             .selectable(selectable)
-            .on_link_click(move |url, _, _, cx| {
-                let url = url.to_string();
-                let _ = view.update(cx, |v, cx| v.open_markdown_link(&url, cx));
+            .when(links, |text| {
+                text.on_link_click(move |url, _, _, cx| {
+                    let url = url.to_string();
+                    let _ = view.update(cx, |v, cx| v.open_markdown_link(&url, cx));
+                })
             });
         let sel = self.selector(&format!("md:{path}"));
         div()
@@ -380,12 +429,19 @@ impl Draw<'_, '_> {
             TextSize::LargeHeavy => (t.text.lg, t.text.medium),
             TextSize::Default => (t.text.md, self.regular()),
         };
-        self.markdown(md, s, w, path).into_any_element()
+        self.markdown_value(md, s, w, path)
     }
 
     pub fn markdown_block(&mut self, md: &str, surface: Surface, path: &str) -> AnyElement {
         let t = self.t;
-        let body = self.markdown(md, t.text.md, self.regular(), path);
+        let copy = self.copy_target(md, true);
+        let plain = copy.is_none();
+        let el = self.markdown_with(md, t.text.md, self.regular(), path, plain, plain);
+        let body =
+            div()
+                .w_full()
+                .min_w_0()
+                .child(self.value(el, copy, path, StyleRefinement::default()));
         match surface {
             Surface::Clear => body,
             Surface::Card => body
@@ -658,27 +714,22 @@ impl Draw<'_, '_> {
                 size
             };
             let regular = self.regular();
-            let left = self
-                .inline_text(
-                    &r.left,
-                    size,
-                    color,
-                    regular,
-                    &format!("{path}.r{i}.l"),
-                    true,
-                )
-                .flex_1();
-            let right = self
-                .inline_text(
-                    &r.right,
-                    right_size,
-                    color,
-                    if kind == 0 { regular } else { t.text.medium },
-                    &format!("{path}.r{i}.r"),
-                    true,
-                )
-                .flex_1()
-                .text_right();
+            let left = self.inline_value(
+                &r.left,
+                size,
+                color,
+                regular,
+                &format!("{path}.r{i}.l"),
+                StyleRefinement::default().flex_1(),
+            );
+            let right = self.inline_value(
+                &r.right,
+                right_size,
+                color,
+                if kind == 0 { regular } else { t.text.medium },
+                &format!("{path}.r{i}.r"),
+                StyleRefinement::default().flex_1().text_right(),
+            );
             let row = div()
                 .w_full()
                 .min_w_0()
@@ -746,15 +797,33 @@ impl Draw<'_, '_> {
                     self.regular(),
                 )),
             };
+            // An item with an action is a button: its words are that button's to press.
+            let was = self.in_press;
+            self.in_press = was || it.action.is_some();
+            let title = self.text(it.title.clone(), size, t.colors.text, self.regular());
+            let title = self.value(
+                title,
+                self.copy_target(&it.title, false),
+                &format!("{path}.i{i}.t"),
+                StyleRefinement::default(),
+            );
+            let subtitle = it.subtitle.as_deref().map(|s| {
+                let el = self.text(s.to_string(), size, t.colors.text_muted, self.regular());
+                self.value(
+                    el,
+                    self.copy_target(s, false),
+                    &format!("{path}.i{i}.s"),
+                    StyleRefinement::default(),
+                )
+            });
+            self.in_press = was;
             let words = div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .child(self.text(it.title.clone(), size, t.colors.text, self.regular()))
-                .when_some(it.subtitle.as_deref(), |d, s| {
-                    d.child(self.text(s.to_string(), size, t.colors.text_muted, self.regular()))
-                });
+                .child(title)
+                .children(subtitle);
             let row = div()
                 .w_full()
                 .min_w_0()
@@ -827,7 +896,7 @@ impl Draw<'_, '_> {
 
     /// Text and BoldText: a value with optional subtext; a metric's subtext is green when it
     /// starts with + and red with -.
-    pub fn line_component(&mut self, l: &Line) -> AnyElement {
+    pub fn line_component(&mut self, l: &Line, path: &str) -> AnyElement {
         let t = self.t;
         let (value_size, sub_size, heavy) = match l.size {
             Size::Lg | Size::Large | Size::L | Size::Xl => (24., t.text.md, t.text.semibold),
@@ -847,26 +916,35 @@ impl Draw<'_, '_> {
             }
             _ => t.colors.text_muted,
         };
+        let value = self.text(
+            l.value.clone(),
+            value_size,
+            t.colors.text,
+            if l.bold { heavy } else { self.regular() },
+        );
+        let value = self.value(
+            value,
+            self.copy_target(&l.value, false),
+            &format!("{path}.v"),
+            StyleRefinement::default(),
+        );
         div()
             .w_full()
             .min_w_0()
             .flex()
             .flex_col()
             .gap(self.px(2.))
-            .child(self.text(
-                l.value.clone(),
-                value_size,
-                t.colors.text,
-                if l.bold { heavy } else { self.regular() },
-            ))
+            .child(value)
             .when_some(l.subtext.as_deref(), |d, s| {
-                d.child(self.text(s.to_string(), sub_size, sub_color, self.regular()))
+                let el = self.text(s.to_string(), sub_size, sub_color, self.regular());
+                let copy = self.copy_target(s, false);
+                d.child(self.value(el, copy, &format!("{path}.s"), StyleRefinement::default()))
             })
             .into_any_element()
     }
 
     /// An icon in a small tinted square, beside (or above) a title and subtitle.
-    pub fn icon_text(&mut self, i: &IconText) -> AnyElement {
+    pub fn icon_text(&mut self, i: &IconText, path: &str) -> AnyElement {
         let t = self.t;
         let (side, glyph) = match i.icon_size {
             Size::S | Size::Sm | Size::Small | Size::Xs | Size::ExtraSmall => (24., 14.),
@@ -883,29 +961,9 @@ impl Draw<'_, '_> {
             .items_center()
             .justify_center()
             .child(self.icon_element(&i.icon.name, glyph, tone.text));
-        let words = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .child(self.text(
-                i.title.clone(),
-                t.text.sm,
-                t.colors.text,
-                if i.bold || !i.vertical {
-                    t.text.medium
-                } else {
-                    self.regular()
-                },
-            ))
-            .when_some(i.subtitle.as_deref(), |d, s| {
-                d.child(self.text(
-                    s.to_string(),
-                    t.text.sm,
-                    t.colors.text_muted,
-                    self.regular(),
-                ))
-            });
+        let words = self
+            .title_and_subtitle(&i.title, i.subtitle.as_deref(), i.bold || !i.vertical, path)
+            .flex_1();
         let row = div().w_full().min_w_0().flex().gap(self.px(t.space.m));
         if i.vertical {
             row.flex_col().items_start()
@@ -917,31 +975,54 @@ impl Draw<'_, '_> {
         .into_any_element()
     }
 
-    pub fn image_text(&mut self, i: &ImageText, path: &str) -> AnyElement {
+    /// IconText's and ImageText's words: a title (medium when `heavy`) over a muted subtitle,
+    /// each a value that may copy.
+    fn title_and_subtitle(
+        &mut self,
+        title: &str,
+        subtitle: Option<&str>,
+        heavy: bool,
+        path: &str,
+    ) -> Div {
         let t = self.t;
-        let _ = path;
-        let words = div()
+        let el = self.text(
+            title.to_string(),
+            t.text.sm,
+            t.colors.text,
+            if heavy { t.text.medium } else { self.regular() },
+        );
+        let title = self.value(
+            el,
+            self.copy_target(title, false),
+            &format!("{path}.t"),
+            StyleRefinement::default(),
+        );
+        let subtitle = subtitle.map(|s| {
+            let el = self.text(
+                s.to_string(),
+                t.text.sm,
+                t.colors.text_muted,
+                self.regular(),
+            );
+            self.value(
+                el,
+                self.copy_target(s, false),
+                &format!("{path}.s"),
+                StyleRefinement::default(),
+            )
+        });
+        div()
             .min_w_0()
             .flex()
             .flex_col()
-            .child(self.text(
-                i.title.clone(),
-                t.text.sm,
-                t.colors.text,
-                if i.bold || !i.vertical {
-                    t.text.medium
-                } else {
-                    self.regular()
-                },
-            ))
-            .when_some(i.subtitle.as_deref(), |d, s| {
-                d.child(self.text(
-                    s.to_string(),
-                    t.text.sm,
-                    t.colors.text_muted,
-                    self.regular(),
-                ))
-            });
+            .child(title)
+            .children(subtitle)
+    }
+
+    pub fn image_text(&mut self, i: &ImageText, path: &str) -> AnyElement {
+        let t = self.t;
+        let words =
+            self.title_and_subtitle(&i.title, i.subtitle.as_deref(), i.bold || !i.vertical, path);
         if i.large {
             let banner = match self.picture(i.src.as_ref()) {
                 Some(img) => div()

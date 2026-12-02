@@ -45,7 +45,14 @@ pub(crate) struct Draw<'a, 'b> {
     pub t: &'a CardTheme,
     pub window: &'a mut Window,
     pub cx: &'a mut Context<'b, CardView>,
+    /// Drawing inside something pressable (a card in a block with an action, a list item with
+    /// one): a press there is that control's, so no text value in it copies.
+    pub in_press: bool,
 }
+
+/// The longest text value (in bytes) the host is asked about copying: a phone number, an email
+/// or a street address is short, and a longer text is prose to select.
+const MAX_COPY: usize = 500;
 
 /// The card, drawn: its root, in its frame when the theme has one.
 pub(crate) fn card(
@@ -54,7 +61,13 @@ pub(crate) fn card(
     window: &mut Window,
     cx: &mut Context<CardView>,
 ) -> AnyElement {
-    let mut d = Draw { v, t, window, cx };
+    let mut d = Draw {
+        v,
+        t,
+        window,
+        cx,
+        in_press: false,
+    };
     let body = match &v.card {
         Ok(card) => d.component(&card.root, "r"),
         Err(e) => d.note(crate::openui::CardError::SHOWN, Some(&e.to_string())),
@@ -416,6 +429,83 @@ impl Draw<'_, '_> {
             .on_click(handler)
     }
 
+    /// What a text value copies when it's pressed, when the host says it's something to copy
+    /// ([`CardHost::copyable`](crate::CardHost::copyable)): the value as it reads, trimmed. A
+    /// `markdown` value is asked about as its text without its marks, and only when it's one
+    /// paragraph with no equation and no link the agent wrote (a link is pressed for itself);
+    /// an address GitHub's Markdown made a link of (`hi@example.com`, `www.example.com`) is
+    /// text. None inside something pressable, and for a value longer than a few lines.
+    pub fn copy_target(&self, value: &str, markdown: bool) -> Option<String> {
+        if self.in_press || value.len() > MAX_COPY {
+            return None;
+        }
+        let read = if markdown {
+            use gpui_core::text::{Block, paragraph::BOX};
+            match gpui_core::text::parse_markdown(value).as_slice() {
+                [Block::Paragraph(p)]
+                    if p.boxes.is_empty()
+                        && !p.text.contains(BOX)
+                        && p.spans.iter().all(|(r, m)| {
+                            !m.math
+                                && m.link.as_ref().is_none_or(|l| {
+                                    let words = p.text.get(r.clone()).unwrap_or_default();
+                                    ["", "mailto:", "http://", "https://"]
+                                        .iter()
+                                        .any(|pre| l.strip_prefix(*pre) == Some(words))
+                                })
+                        }) =>
+                {
+                    p.text.clone()
+                }
+                _ => return None,
+            }
+        } else {
+            value.to_string()
+        };
+        let text = read.trim();
+        (!text.is_empty() && self.v.host.copyable(text, self.cx)).then(|| text.to_string())
+    }
+
+    /// A text value (`el`), as a press that copies `copy` when there's one: a click, a tap, or
+    /// Enter or Space with the focus on it puts it on the clipboard and tells the host. Its
+    /// label to assistive technology is "Copy" and the text; with a pointer it shows a
+    /// pointing hand and an underline over a tint while hovered, and under a finger the tint
+    /// while pressed. `outer` is the value's place in what's around it (`flex_1` in a row,
+    /// say), given to whichever of the two is outermost. The press isn't laid out any
+    /// differently from the text: it adds no padding.
+    pub fn value(
+        &self,
+        mut el: Div,
+        copy: Option<String>,
+        path: &str,
+        outer: StyleRefinement,
+    ) -> AnyElement {
+        let Some(text) = copy else {
+            el.style().refine(&outer);
+            return el.into_any_element();
+        };
+        let t = self.t;
+        let sel = self.selector(&format!("copy:{text}"));
+        let label = format!("Copy {text}");
+        let mut press = Press::new(self.id(&format!("{path}.copy")))
+            .focus_ring_color(t.colors.focus_ring)
+            .accessibility_label(label)
+            .min_w_0()
+            .max_w_full()
+            .rounded(self.px(t.radii.sm))
+            .debug_selector(move || sel)
+            .when(!t.touch, |p| {
+                p.hover(|s| s.bg(t.colors.highlight).underline())
+            })
+            .active(|s| s.bg(t.colors.highlight))
+            .on_click(
+                self.cx
+                    .listener(move |this, _, _, cx| this.copy_value(text.clone(), cx)),
+            );
+        press.style().refine(&outer);
+        press.child(el).into_any_element()
+    }
+
     /// One component, by kind.
     pub fn component(&mut self, c: &Component, path: &str) -> AnyElement {
         match c {
@@ -428,7 +518,7 @@ impl Draw<'_, '_> {
             Component::Separator { vertical } => self.separator(*vertical),
             Component::Modal(m) => self.modal(m, path),
             Component::Header { title, subtitle } => {
-                self.header(title.as_deref(), subtitle.as_deref())
+                self.header(title.as_deref(), subtitle.as_deref(), path)
             }
             Component::Text { markdown, size } => self.text_content(markdown, *size, path),
             Component::Markdown { markdown, surface } => {
@@ -466,18 +556,20 @@ impl Draw<'_, '_> {
             Component::EntityList(e) => self.entity_list(e, path),
             Component::List(l) => self.list(l, path),
             Component::Cards(b) => self.cards(b, path),
-            Component::Line(l) => self.line_component(l),
-            Component::IconText(i) => self.icon_text(i),
+            Component::Line(l) => self.line_component(l, path),
+            Component::IconText(i) => self.icon_text(i, path),
             Component::ImageText(i) => self.image_text(i, path),
             Component::Metric(m) => self.metric(m),
-            Component::Plain(s) => self
-                .text(
+            Component::Plain(s) => {
+                let copy = self.copy_target(s, false);
+                let el = self.text(
                     s.clone(),
                     self.t.text.md,
                     self.t.colors.text,
                     self.regular(),
-                )
-                .into_any_element(),
+                );
+                self.value(el, copy, path, StyleRefinement::default())
+            }
             Component::Unknown(_) => div().into_any_element(),
         }
     }

@@ -259,10 +259,51 @@ Tailwind's reset, measured in Chromium), in CSS pixels whatever the text's size:
 | `icon(name)` | A Lucide icon name; return an SVG asset path. `lucide_icon` finds one in gpui-core's Lucide set, which its `Icons` asset source serves. |
 | `scroller(selector)` | Each region that scrolls sideways or clips its own text, for a host's overflow test. |
 | `changed(store)` | The card's state changed; keep `CardView::store` to restore it later with `with_store`. |
+| `copyable(text)` | Whether a text value is something to copy with a click or a tap (below). Optional: by default nothing is. |
+| `copied(text)` | A press copied `text` to the clipboard; show a confirmation. Optional. |
 
-The same presses and changes are also `CardEvent`s (`Send`, `Open`, `Changed`) for anything
-subscribed to the card. Every host call comes after the card's own update has finished, so a host
-may update the card from inside one.
+The same presses and changes are also `CardEvent`s (`Send`, `Open`, `Changed`, `Copied`) for
+anything subscribed to the card. Every host call comes after the card's own update has finished,
+so a host may update the card from inside one.
+
+### Values that copy
+
+A host whose agents answer with places and contacts can make a phone number, an email address or
+a street address copy with a click or a tap. It brings its own detector:
+
+```rust,ignore
+impl CardHost for Host {
+    // ...
+    fn copyable(&self, text: &str, _: &App) -> bool {
+        // The whole value is what's copied, so say yes only to a value that is one.
+        self.phone.is_match(text) || self.email.is_match(text) || self.street.is_match(text)
+    }
+
+    fn copied(&self, text: &str, cx: &mut App) {
+        // The card has put it on the clipboard already.
+        self.toast(format!("Copied {text}"), cx);
+    }
+}
+```
+
+- **What's asked:** each text value as the person reads it, trimmed, and only values up to 500
+  bytes. A Markdown value is asked as its text without the marks (`**+1 510 555 0100**` is asked
+  as `+1 510 555 0100`), and only when it's one paragraph with no equation and no link the agent
+  wrote. An address that GitHub's Markdown turns into a link on its own (`hi@example.com`,
+  `www.example.com`) counts as text. `copyable` runs while the card draws, so keep it quick.
+- **Which values:** a card header's title and subtitle, Text and BoldText (value and subtext),
+  TextContent and MarkDownRenderer, an inline header, both sides of an entity list row, a list
+  item's title and subtitle, IconText's and ImageText's title and subtitle (so a snippet card's
+  too), a table's text cells, a context card's title and text, and a bare string. Text inside
+  something pressable never copies, because a press there belongs to that control: a button, a
+  list item with an action, or a card in a block with an action.
+- **How it behaves:** the value becomes a button labelled "Copy" and the text, for assistive
+  technology. A click, a tap, or Enter or Space (it's a Tab stop) puts the whole value on the
+  clipboard, then calls `copied` and emits `CardEvent::Copied`. With a pointer it shows a
+  pointing hand, a tint and an underline while hovered. Under a finger (`CardTheme::touch`) it
+  shows the tint while pressed. It adds no padding, so the layout doesn't change.
+- **Selection:** a value that copies isn't selectable, because a press on it is the copy. All
+  other text in the card stays selectable as before, prose beside a copied value included.
 
 ## Streaming
 

@@ -418,6 +418,14 @@ impl CardView {
         }
     }
 
+    /// Copies a text value the host said is something to copy, and tells the host.
+    pub(crate) fn copy_value(&mut self, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+        cx.emit(CardEvent::Copied(text.clone()));
+        let host = self.host.clone();
+        cx.defer(move |cx| host.copied(&text, cx));
+    }
+
     /// A link from Markdown, kept only when [`openui::Link::parse`] takes it (a web page, a
     /// phone number or an email address).
     pub(crate) fn open_markdown_link(&mut self, url: &str, cx: &mut Context<Self>) {
@@ -857,8 +865,9 @@ impl CardView {
         }
     }
 
-    /// Copies a code block's text (the one thing the card writes anywhere: the clipboard, when
-    /// the user presses Copy).
+    /// Copies a code block's text (the clipboard is the one thing the card writes anywhere:
+    /// when the user presses a code block's Copy, or a value the host marks as something to
+    /// copy).
     pub(crate) fn copy(&mut self, path: &str, text: &str, cx: &mut Context<Self>) {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
         self.ui.copied = Some(path.to_string());

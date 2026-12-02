@@ -725,6 +725,200 @@ fn nothing_draws_while_nothing_changes(cx: &mut TestAppContext) {
     }
 }
 
+/// A place's card, as a host app's agent writes one: what the host's detector says is a phone
+/// number, an email address or a street address copies, in every component a place or a
+/// contact is written with; a value inside a button (a list item or a card with an action)
+/// stays that button's.
+const PLACE: &str = r#"root = Card([head, details, addr, phone, it, list, table, prose, snips])
+head = CardHeader("Blue Bottle Coffee", "1 Ferry Building, San Francisco")
+details = EntityList([{left: "Phone", right: "+1 510 555 0100"}, {left: "Email", right: "**hi@example.com**"}], "default")
+addr = TextContent("2 Ferry Building, Oakland")
+phone = Text("text", "+1 510 555 0101")
+it = IconText(Icon("phone"), "neutral", "m", "+1 510 555 0102", "Call ahead", false, "horizontal")
+list = ListBlock([ListItem("+1 510 555 0103", "Front desk"), ListItem("+1 510 555 0104", null, null, "Call", @ToAssistant("call"))])
+table = Table([Col("Branch", ["Mission"]), Col("Phone", ["+1 510 555 0105"])])
+prose = TextContent("Call us on +1 510 555 0106 any day.")
+snips = SnippetCardBlock([SnippetCardItem("a", IconText(Icon("phone"), "neutral", "m", "+1 510 555 0107", null, false, "horizontal"))], "grid", true, @ToAssistant("more"))"#;
+
+#[gpui::test]
+fn a_value_the_host_marks_copies_on_a_click_and_tells_the_host(cx: &mut TestAppContext) {
+    let host = TestHost::new(Images::Refuse);
+    let (card, cx) = open(cx, PLACE, &host, Some(500.));
+    let copies = [
+        "1 Ferry Building, San Francisco",
+        "+1 510 555 0100",
+        "hi@example.com",
+        "2 Ferry Building, Oakland",
+        "+1 510 555 0101",
+        "+1 510 555 0102",
+        "+1 510 555 0103",
+        "+1 510 555 0105",
+    ];
+    for c in copies {
+        assert!(drawn(cx, &format!("copy:{c}")), "{c} copies");
+    }
+    for not in [
+        "Blue Bottle Coffee",
+        "Phone",
+        "Call ahead",
+        "Front desk",
+        "Mission",
+    ] {
+        assert!(
+            !drawn(cx, &format!("copy:{not}")),
+            "{not} isn't something to copy"
+        );
+    }
+    // A value in a list item or a card with an action is that button's: the host isn't asked.
+    for pressed in ["+1 510 555 0104", "+1 510 555 0107"] {
+        assert!(!drawn(cx, &format!("copy:{pressed}")), "{pressed}");
+        assert!(!host.copy_asked.borrow().contains(pressed), "{pressed}");
+    }
+    // Markdown is asked about as it reads; prose that only holds a number isn't one.
+    let asked = host.copy_asked.borrow().clone();
+    assert!(asked.contains("hi@example.com"), "{asked:?}");
+    assert!(!asked.iter().any(|a| a.contains('*')), "{asked:?}");
+    assert!(
+        asked.contains("Call us on +1 510 555 0106 any day."),
+        "{asked:?}"
+    );
+
+    let events: Rc<RefCell<Vec<CardEvent>>> = Rc::default();
+    let e = events.clone();
+    let _sub = cx.update(|_, cx| {
+        cx.subscribe(&card, move |_, ev: &CardEvent, _| {
+            e.borrow_mut().push(ev.clone())
+        })
+    });
+    for c in [
+        "+1 510 555 0100",
+        "hi@example.com",
+        "2 Ferry Building, Oakland",
+        "+1 510 555 0105",
+    ] {
+        click(cx, &format!("copy:{c}"));
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            Some(c)
+        );
+    }
+    assert_eq!(
+        host.copied.borrow().as_slice(),
+        [
+            "+1 510 555 0100",
+            "hi@example.com",
+            "2 Ferry Building, Oakland",
+            "+1 510 555 0105"
+        ]
+    );
+    assert_eq!(
+        events.borrow().as_slice(),
+        [
+            CardEvent::Copied("+1 510 555 0100".into()),
+            CardEvent::Copied("hi@example.com".into()),
+            CardEvent::Copied("2 Ferry Building, Oakland".into()),
+            CardEvent::Copied("+1 510 555 0105".into()),
+        ]
+    );
+    assert!(host.sent.borrow().is_empty(), "a copy sends nothing");
+    assert!(
+        host.opened.borrow().is_empty(),
+        "an email address GitHub's Markdown made a link of copies, and opens nothing"
+    );
+    assert_eq!(cx.opened_url(), None, "not even in the mail app");
+    assert_eq!(host.changes.get(), 0, "nor changes the card");
+}
+
+#[gpui::test]
+fn nothing_copies_unless_the_host_says(cx: &mut TestAppContext) {
+    struct Plain(Rc<TestHost>);
+    impl CardHost for Plain {
+        fn theme(&self, cx: &App) -> CardTheme {
+            self.0.theme(cx)
+        }
+        fn send(&self, text: &str, cx: &mut App) {
+            self.0.send(text, cx);
+        }
+        fn open_link(&self, link: &Link, cx: &mut App) {
+            self.0.open_link(link, cx);
+        }
+    }
+    let inner = TestHost::new(Images::Refuse);
+    let (_, cx) = open_with(cx, PLACE, Rc::new(Plain(inner)), Some(500.));
+    assert!(!drawn(cx, "copy:+1 510 555 0100"));
+    // The address in a TextContent is text to select, as any is.
+    assert_eq!(select_and_copy(cx, "md:r.c2"), "2 Ferry Building, Oakland");
+}
+
+/// Drags across the first line of what's marked `what` and copies the selection with the
+/// keyboard: what was selected.
+fn select_and_copy(cx: &mut VisualTestContext, what: &str) -> String {
+    let sel: &'static str = Box::leak(format!("t:{what}").into_boxed_str());
+    let b = cx.debug_bounds(sel).expect(what);
+    let (from, to) = (
+        b.origin + point(px(1.), px(8.)),
+        point(b.right() - px(1.), b.origin.y + px(8.)),
+    );
+    cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(String::new())));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    draw(cx);
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+    draw(cx);
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    draw(cx);
+    cx.simulate_keystrokes("secondary-c");
+    draw(cx);
+    cx.read_from_clipboard()
+        .and_then(|c| c.text())
+        .unwrap_or_default()
+}
+
+/// Text that isn't something to copy beside values that are stays text to select, and
+/// selecting it copies nothing for the host.
+#[gpui::test]
+fn prose_beside_copies_stays_selectable(cx: &mut TestAppContext) {
+    let host = TestHost::new(Images::Refuse);
+    let (_, cx) = open(cx, PLACE, &host, Some(500.));
+    assert_eq!(
+        select_and_copy(cx, "md:r.c7"),
+        "Call us on +1 510 555 0106 any day."
+    );
+    assert!(host.copied.borrow().is_empty());
+}
+
+/// A copy is a button to assistive technology, labelled with what it copies, and the keyboard
+/// reaches it: Tab stops on it, and Enter or Space copies.
+#[gpui::test]
+fn a_copy_is_a_labelled_button_the_keyboard_reaches(cx: &mut TestAppContext) {
+    let host = TestHost::new(Images::Refuse);
+    gpui_core::audit_start();
+    let program = r#"root = Card([CardHeader("Blue Bottle Coffee", "1 Ferry Building, San Francisco"), Text("text", "+1 510 555 0101")])"#;
+    let (_, cx) = open(cx, program, &host, Some(500.));
+    let audited = gpui_core::audit_take();
+    for c in ["1 Ferry Building, San Francisco", "+1 510 555 0101"] {
+        let label = format!("Copy {c}");
+        assert!(
+            audited
+                .iter()
+                .any(|a| a.role == Role::Button && a.label.as_ref().is_some_and(|l| *l == label)),
+            "{label}: {audited:?}"
+        );
+    }
+    cx.update(|window, cx| window.focus_next(cx));
+    draw(cx);
+    key(cx, "enter");
+    key(cx, "tab");
+    key(cx, "space");
+    assert_eq!(
+        host.copied.borrow().as_slice(),
+        ["1 Ferry Building, San Francisco", "+1 510 555 0101"]
+    );
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some("+1 510 555 0101")
+    );
+}
+
 /// A key pressed and let go (a button acts when the key comes up, as on the web).
 fn key(cx: &mut VisualTestContext, key: &'static str) {
     let keystroke = Keystroke::parse(key).unwrap();

@@ -36,6 +36,10 @@ pub struct TestHost {
     pub pending: RefCell<Vec<ImageReply>>,
     /// The debug selectors of what scrolls sideways.
     pub scrollers: RefCell<BTreeSet<String>>,
+    /// Every text value the card asked about copying.
+    pub copy_asked: RefCell<BTreeSet<String>>,
+    /// What the card said it copied, in order.
+    pub copied: RefCell<Vec<String>>,
     pub theme: CardTheme,
 }
 
@@ -50,6 +54,8 @@ impl TestHost {
             asked: RefCell::default(),
             pending: RefCell::default(),
             scrollers: RefCell::default(),
+            copy_asked: RefCell::default(),
+            copied: RefCell::default(),
             theme: CardTheme {
                 rem_base: 16.,
                 ..CardTheme::dark()
@@ -100,6 +106,19 @@ impl CardHost for TestHost {
 
     fn changed(&self, _: &Store, _: &mut App) {
         self.changes.set(self.changes.get() + 1);
+    }
+
+    /// A detector of the test's own: a US phone number, an address at example.com, or a
+    /// street on the Ferry Building's block.
+    fn copyable(&self, text: &str, _: &App) -> bool {
+        self.copy_asked.borrow_mut().insert(text.to_string());
+        text.starts_with("+1 ") && !text.contains(char::is_alphabetic)
+            || text.ends_with("@example.com") && !text.contains(' ')
+            || text.contains(" Ferry Building, ")
+    }
+
+    fn copied(&self, text: &str, _: &mut App) {
+        self.copied.borrow_mut().push(text.to_string());
     }
 }
 
