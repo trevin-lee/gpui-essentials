@@ -98,7 +98,11 @@ impl CardHost for Host {
     fn send(&self, text: &str, _: &mut App) {
         println!("to the agent: {text}");
     }
-    fn open_link(&self, link: &Link, _: &mut App) {
+    fn open_link(&self, link: &Link, cx: &mut App) {
+        self.open_url(link, cx);
+    }
+    // Every link printed, phone numbers and email addresses too: the example opens nothing.
+    fn open_url(&self, link: &Link, _: &mut App) {
         println!("open: {}", link.as_str());
     }
     fn image(&self, _: &ImageSrc, _: ImageReply, _: &mut App) -> ImageLoad {

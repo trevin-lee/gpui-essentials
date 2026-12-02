@@ -412,7 +412,7 @@ impl CardView {
                 }
                 Effect::Open(link) => {
                     cx.emit(CardEvent::Open(link.clone()));
-                    cx.defer(move |cx| host.open_link(&link, cx));
+                    cx.defer(move |cx| host.open_url(&link, cx));
                 }
             }
         }
@@ -426,7 +426,8 @@ impl CardView {
         cx.defer(move |cx| host.copied(&text, cx));
     }
 
-    /// A link from Markdown, kept only when it's http or https.
+    /// A link from Markdown, kept only when [`openui::Link::parse`] takes it (a web page, a
+    /// phone number or an email address).
     pub(crate) fn open_markdown_link(&mut self, url: &str, cx: &mut Context<Self>) {
         if let Some(link) = openui::Link::parse(url) {
             self.deliver(vec![Effect::Open(link)], cx);

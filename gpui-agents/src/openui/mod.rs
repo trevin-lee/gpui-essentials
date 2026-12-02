@@ -30,7 +30,7 @@ mod value;
 #[cfg(test)]
 mod tests;
 
-pub use action::{Action, Data, Effect, Expr, Link, Rule, Rules, Step, Store};
+pub use action::{Action, Data, Effect, Expr, Link, LinkKind, Rule, Rules, Step, Store};
 pub use chart::{
     Bars, Chart, ChartKind, Curve, Scatter, ScatterPoint, ScatterSet, Series, Slice, Slices,
     SlicesKind,

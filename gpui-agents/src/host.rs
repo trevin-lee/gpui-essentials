@@ -7,11 +7,13 @@ use std::sync::Arc;
 use gpui::{App, Image, SharedString, WeakEntity};
 
 use crate::CardTheme;
-use crate::openui::{ImageSrc, Link, Store};
+use crate::openui::{ImageSrc, Link, LinkKind, Store};
 use crate::view::CardView;
 
 /// The app around a card. The card calls these, never anything else: it makes no network
-/// request, opens nothing and sends nothing itself.
+/// request, opens nothing and sends nothing itself. (The one thing a default here opens is a
+/// phone number or an email address, in the platform's app for it: see
+/// [`open_url`](Self::open_url).)
 ///
 /// Every call comes after the card's own update has finished (deferred), so an implementation
 /// may update the card, or anything else, from inside it.
@@ -25,9 +27,24 @@ pub trait CardHost: 'static {
     /// the words, as OpenUI's web renderer writes it.
     fn send(&self, text: &str, cx: &mut App);
 
-    /// Open a link the user pressed (@OpenUrl, or a link in Markdown). It's always http or
-    /// https with no user name or password in it; anything else is dropped before this.
+    /// Open a web page the user pressed: what the default [`open_url`](Self::open_url) does
+    /// with an http or https link (one with no user name or password in it).
     fn open_link(&self, link: &Link, cx: &mut App);
+
+    /// Every link a card opens (@OpenUrl, or a link in Markdown) comes here, checked
+    /// ([`Link::parse`]): a web page, a `tel:` phone number or a `mailto:` email address, by
+    /// [`Link::kind`]. Anything else was dropped before this.
+    ///
+    /// By default a web page goes to [`open_link`](Self::open_link), and a phone number or an
+    /// email address opens in the platform's app for it (`App::open_url`: the phone or
+    /// FaceTime, the mail app). Override it to decide for every kind: to call through the
+    /// host's own phone feature, say, or to copy a number on a device that can't call.
+    fn open_url(&self, link: &Link, cx: &mut App) {
+        match link.kind() {
+            LinkKind::Web => self.open_link(link, cx),
+            LinkKind::Phone | LinkKind::Email => cx.open_url(link.as_str()),
+        }
+    }
 
     /// The bytes of a card's image, by the reference the card wrote ([`ImageSrc::as_str`]).
     /// Return [`ImageLoad::Ready`] at once, or [`ImageLoad::Pending`] and later
@@ -125,7 +142,8 @@ impl ImageReply {
 pub enum CardEvent {
     /// Send this to the agent as the user's message (also [`CardHost::send`]).
     Send(String),
-    /// Open this link (also [`CardHost::open_link`]).
+    /// Open this link: a web page, a phone number or an email address (also
+    /// [`CardHost::open_url`]).
     Open(Link),
     /// The card's state changed (also [`CardHost::changed`]).
     Changed,

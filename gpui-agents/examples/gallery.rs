@@ -156,7 +156,12 @@ impl CardHost for Host {
             .push(format!("send: {}", text.replace('\n', " ⏎ ")));
     }
 
-    fn open_link(&self, link: &Link, _: &mut App) {
+    fn open_link(&self, link: &Link, cx: &mut App) {
+        self.open_url(link, cx);
+    }
+
+    // Every link logged, phone numbers and email addresses too: the gallery opens nothing.
+    fn open_url(&self, link: &Link, _: &mut App) {
         self.log
             .borrow_mut()
             .push(format!("open: {}", link.as_str()));

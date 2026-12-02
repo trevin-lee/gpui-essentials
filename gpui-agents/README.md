@@ -107,7 +107,7 @@ message id), so several cards in one window don't collide.
 ```rust,no_run
 use std::rc::Rc;
 
-use gpui_agents::openui::{ImageSrc, Link};
+use gpui_agents::openui::{ImageSrc, Link, LinkKind};
 use gpui::*;
 use gpui_agents::{CardHost, CardTheme, CardView, ImageLoad, ImageReply};
 use gpui_core::Theme;
@@ -129,6 +129,16 @@ impl CardHost for Host {
     fn open_link(&self, link: &Link, _: &mut App) {
         // Always http or https; open it in the browser, after any check of your own.
         println!("open: {}", link.as_str());
+    }
+
+    // Optional: every link, phone numbers and email addresses too. Without it, a `tel:` or
+    // `mailto:` link opens in the platform's app for it (cx.open_url) and a web page goes to
+    // open_link.
+    fn open_url(&self, link: &Link, cx: &mut App) {
+        match link.kind() {
+            LinkKind::Phone => println!("call: {}", link.as_str()),
+            LinkKind::Email | LinkKind::Web => cx.open_url(link.as_str()),
+        }
     }
 
     fn image(&self, src: &ImageSrc, _: ImageReply, _: &mut App) -> ImageLoad {
@@ -243,7 +253,8 @@ Tailwind's reset, measured in Chromium), in CSS pixels whatever the text's size:
 |---|---|
 | `theme` | Every draw. Call `CardView::refresh` when it changes. |
 | `send(text)` | A press that reaches the agent (`@ToAssistant`, or a button with no action). The text is the press's words, then any context and the form's values as JSON, as OpenUI's web renderer writes it. |
-| `open_link(link)` | `@OpenUrl`, or a link in Markdown: only http and https, never with a user name or password. |
+| `open_url(link)` | Every link pressed: `@OpenUrl`, or a link in Markdown. `Link::parse` has checked it, and `link.kind()` says what it is: a web page (`http` or `https`, never with a user name or password), a phone number (`tel:`, digits and separators, no `*` or `#` service codes) or an email address (`mailto:`, with only `subject`, `body`, `cc` and `bcc` after it). Anything else is dropped. Optional: by default a web page goes to `open_link` and a phone number or an email address opens in the platform's app for it (`App::open_url`). |
+| `open_link(link)` | A web page, from the default `open_url`. |
 | `image(src, reply)` | Once per image reference. Return the bytes, `Pending` (then `reply.deliver`), or `Refused`. |
 | `icon(name)` | A Lucide icon name; return an SVG asset path. `lucide_icon` finds one in gpui-core's Lucide set, which its `Icons` asset source serves. |
 | `scroller(selector)` | Each region that scrolls sideways or clips its own text, for a host's overflow test. |
@@ -556,7 +567,9 @@ treats it as hostile.
 - **No network, no files, no commands.** Images are only ever asked of the host, by the reference
   the card wrote (`ImageSrc`); with no answer the alt text shows. Markdown images become their
   alt text and HTML is shown as the characters it is. Links and messages are handed to the host,
-  never opened or sent.
+  never opened or sent; the one default that opens anything is `CardHost::open_url`'s, which
+  opens a checked `tel:` or `mailto:` link in the platform's app, where the person still
+  decides to call or send. A host overrides it to keep that too.
 - **Limits on reading:** 256 KB of program, 64 levels of recursion (what fits a 512 KB stack in a
   debug build), 20 levels of components, 2,000 components, 200 children per list, 500 rows and 24
   columns per table, 1,000 points and 24 series per chart, 20,000 characters per text and a million
