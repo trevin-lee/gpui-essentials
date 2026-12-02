@@ -60,6 +60,29 @@ pub trait CardHost: 'static {
     fn changed(&self, store: &Store, cx: &mut App) {
         let _ = (store, cx);
     }
+
+    /// Whether a text value in a card is something to copy with a click or a tap: a phone
+    /// number, an email address, a street address, by the host's own detector. `text` is the
+    /// value as the person reads it, trimmed (a value in Markdown without its marks), and the
+    /// whole of it is what's copied. True makes it a button (labelled "Copy" and the text) that
+    /// a click, a tap, or Enter or Space puts on the clipboard, then calls
+    /// [`copied`](Self::copied).
+    ///
+    /// Asked while drawing, so keep it quick, for the text values of a card header, Text and
+    /// BoldText, TextContent and MarkDownRenderer (one paragraph with no link), an inline
+    /// header, an entity list's sides, a list item's title and subtitle, IconText and
+    /// ImageText, a table's text cells, a context card's title and text, and a bare string;
+    /// never for text inside something pressable (a button, a list item or a card with an
+    /// action), nor one longer than 500 bytes. Default: nothing is.
+    fn copyable(&self, text: &str, cx: &App) -> bool {
+        let _ = (text, cx);
+        false
+    }
+
+    /// A press copied `text` to the clipboard: show the person it did ("Copied").
+    fn copied(&self, text: &str, cx: &mut App) {
+        let _ = (text, cx);
+    }
 }
 
 /// An image's bytes, or why there are none yet.
@@ -106,6 +129,8 @@ pub enum CardEvent {
     Open(Link),
     /// The card's state changed (also [`CardHost::changed`]).
     Changed,
+    /// This text value was copied to the clipboard (also [`CardHost::copied`]).
+    Copied(String),
 }
 
 /// What one card may draw at most, on top of the parser's own caps (the `MAX_` constants in

@@ -129,9 +129,12 @@ impl Draw<'_, '_> {
             for c in 0..table.columns.len() {
                 let content =
                     match row.get(c) {
-                        Some(Cell::Text(s)) => self
-                            .line(s.clone(), font, t.colors.text, self.regular())
-                            .into_any_element(),
+                        Some(Cell::Text(s)) => self.value(
+                            self.line(s.clone(), font, t.colors.text, self.regular()),
+                            self.copy_target(s, false),
+                            &format!("{path}.t{r}.{c}"),
+                            StyleRefinement::default(),
+                        ),
                         Some(Cell::Components(v)) => {
                             let mut inner = div()
                                 .min_w_0()

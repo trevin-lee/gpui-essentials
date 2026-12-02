@@ -307,3 +307,18 @@ fn run_frames(cx: &mut VisualTestContext) -> usize {
     }
     n
 }
+
+/// Under a finger, a value the host marks as something to copy copies with a tap, as with a
+/// click.
+#[gpui::test]
+fn a_tap_copies_a_value_the_host_marks(cx: &mut TestAppContext) {
+    let host = host(true);
+    let program = r#"root = Card([CardHeader("Blue Bottle Coffee", "1 Ferry Building, San Francisco"), Text("text", "+1 510 555 0101")])"#;
+    let (_, cx) = open(cx, program, &host, Some(400.));
+    tap_on(cx, "copy:+1 510 555 0101");
+    assert_eq!(host.copied.borrow().as_slice(), ["+1 510 555 0101"]);
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some("+1 510 555 0101")
+    );
+}

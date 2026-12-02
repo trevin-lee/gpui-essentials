@@ -115,6 +115,9 @@ impl Draw<'_, '_> {
     fn card_item(&mut self, kind: CardBlockKind, it: &CardItem, path: &str) -> AnyElement {
         let t = self.t;
         let clickable = it.press.is_some();
+        // A card with an action is one button: its text is that button's to press.
+        let was = self.in_press;
+        self.in_press = was || clickable;
         let header = it
             .header
             .as_ref()
@@ -229,15 +232,21 @@ impl Draw<'_, '_> {
                         tag.tone,
                     )));
                 } else if let Some(title) = &it.title {
-                    d = d.child(self.text(
+                    let el = self.text(
                         title.clone(),
                         t.text.sm,
                         t.colors.text_muted,
                         self.regular(),
+                    );
+                    d = d.child(self.value(
+                        el,
+                        self.copy_target(title, false),
+                        &format!("{path}.title"),
+                        StyleRefinement::default(),
                     ));
                 }
                 if let Some(text) = &it.text {
-                    d = d.child(self.markdown(
+                    d = d.child(self.markdown_value(
                         text,
                         t.text.md,
                         self.regular(),
@@ -326,6 +335,7 @@ impl Draw<'_, '_> {
                 d.child(top).child(bottom)
             }
         };
+        self.in_press = was;
         match &it.press {
             Some(p) => {
                 let (action, words) = (p.action.clone(), p.words.clone());
