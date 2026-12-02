@@ -7,10 +7,11 @@ use gpui::{
     AbsoluteLength, AnyElement, App, AvailableSpace, Bounds, ClipboardItem, Corners, CursorStyle,
     DefiniteLength, DispatchPhase, Element, ElementId, Fill, FocusHandle, FontWeight,
     GlobalElementId, HitboxBehavior, Hsla, InspectorElementId, InteractiveElement as _,
-    IntoElement, KeyBinding, LayoutId, Length, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Rems, RenderOnce, Role,
-    SharedString, StatefulInteractiveElement as _, Style, StyleRefinement, Styled as _, Window,
-    actions, div, fill, point, px, quad, relative, rems, size, transparent_black,
+    IntoElement, KeyBinding, LayoutId, Length, LongPressEvent, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Rems,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Style, StyleRefinement,
+    Styled as _, TouchPhase, Window, actions, div, fill, point, px, quad, relative, rems, size,
+    transparent_black,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -214,6 +215,7 @@ impl Default for TextViewStyle {
 }
 
 type OnLink = Rc<dyn Fn(&str, &Modifiers, &mut Window, &mut App)>;
+type OnLinkMenu = Rc<dyn Fn(&str, Point<Pixels>, &mut Window, &mut App) -> bool>;
 type CodeOverlay = Rc<dyn Fn(&CodeBlock, &mut Window, &mut App) -> AnyElement>;
 
 /// A fenced code block, for [`TextView::code_block_overlay`].
@@ -230,7 +232,8 @@ pub struct CodeBlock {
 }
 
 /// Markdown, drawn. Nothing in it fetches or opens anything: a link press goes to
-/// [`on_link_click`](TextView::on_link_click), and an image shows as its description.
+/// [`on_link_click`](TextView::on_link_click) (a right-click or a long press on one to
+/// [`on_link_menu`](TextView::on_link_menu)), and an image shows as its description.
 #[derive(IntoElement)]
 pub struct TextView {
     id: ElementId,
@@ -238,6 +241,7 @@ pub struct TextView {
     style: TextViewStyle,
     selectable: bool,
     on_link: Option<OnLink>,
+    on_link_menu: Option<OnLinkMenu>,
     caret: Option<Hsla>,
     code_overlay: Option<CodeOverlay>,
 }
@@ -270,6 +274,7 @@ impl TextView {
             style: TextViewStyle::default(),
             selectable: false,
             on_link: None,
+            on_link_menu: None,
             caret: None,
             code_overlay: None,
         }
@@ -318,6 +323,18 @@ impl TextView {
         f: impl Fn(&str, &Modifiers, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_link = Some(Rc::new(f));
+        self
+    }
+
+    /// Called with a link's address and where the pointer is when a link is right-clicked, or
+    /// held on a touch screen (a long press), for a menu of what to do with it. True when the
+    /// host took it: the press goes no further (a right-click reaches nothing under the view,
+    /// and a long press isn't let go as a tap). False leaves it be, as if this weren't set.
+    pub fn on_link_menu(
+        mut self,
+        f: impl Fn(&str, Point<Pixels>, &mut Window, &mut App) -> bool + 'static,
+    ) -> Self {
+        self.on_link_menu = Some(Rc::new(f));
         self
     }
 }
@@ -2180,17 +2197,18 @@ impl RenderOnce for TextView {
                 style: self.style,
                 selectable: self.selectable,
                 on_link: self.on_link,
+                on_link_menu: self.on_link_menu,
                 code_overlay: self.code_overlay,
             })
     }
 }
 
 /// A draw's layout, and its hitboxes: the whole view's (its presses, and the I-beam while it's
-/// selectable) and its links' (the pointing hand).
+/// selectable) and its links' (the pointing hand), each with its address.
 struct Prepainted {
     layout: Rc<Assembled>,
     body: gpui::Hitbox,
-    links: Vec<gpui::Hitbox>,
+    links: Vec<(gpui::Hitbox, SharedString)>,
     overlays: Vec<AnyElement>,
 }
 
@@ -2203,6 +2221,7 @@ struct ViewElement {
     fingerprint: u64,
     selectable: bool,
     on_link: Option<OnLink>,
+    on_link_menu: Option<OnLinkMenu>,
     code_overlay: Option<CodeOverlay>,
 }
 
@@ -2450,11 +2469,14 @@ impl Element for ViewElement {
                     continue;
                 }
                 for (r, m) in &leaf.paragraph.spans {
-                    if m.link.is_some() {
+                    if let Some(url) = &m.link {
                         for b in leaf.layout.bands(r.clone()) {
-                            links.push(window.insert_hitbox(
-                                Bounds::new(o + leaf.origin + b.origin, b.size),
-                                HitboxBehavior::Normal,
+                            links.push((
+                                window.insert_hitbox(
+                                    Bounds::new(o + leaf.origin + b.origin, b.size),
+                                    HitboxBehavior::Normal,
+                                ),
+                                url.clone(),
                             ));
                         }
                     }
@@ -2643,8 +2665,47 @@ impl Element for ViewElement {
         if self.selectable {
             window.set_cursor_style(CursorStyle::IBeam, &prepainted.body);
         }
-        for hb in &prepainted.links {
+        for (hb, _) in &prepainted.links {
             window.set_cursor_style(CursorStyle::PointingHand, hb);
+        }
+        if let Some(f) = self.on_link_menu.clone() {
+            // A right-click, or a long press, on a link: the host's menu for it, when it takes
+            // it. Bubbling, so what's drawn over the link (a popover) has it first.
+            let links = Rc::new(prepainted.links.clone());
+            let under = |links: &[(gpui::Hitbox, SharedString)], window: &Window| {
+                links
+                    .iter()
+                    .find(|(hb, _)| hb.is_hovered(window))
+                    .map(|(_, url)| url.clone())
+            };
+            window.on_mouse_event({
+                let (links, f) = (links.clone(), f.clone());
+                move |e: &MouseDownEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble || e.button != MouseButton::Right {
+                        return;
+                    }
+                    if let Some(url) = under(&links, window)
+                        && f(&url, e.position, window, cx)
+                    {
+                        cx.stop_propagation();
+                    }
+                }
+            });
+            window.on_mouse_event(move |e: &LongPressEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble
+                    || e.phase != TouchPhase::Started
+                    || window.default_prevented()
+                {
+                    return;
+                }
+                if let Some(url) = under(&links, window)
+                    && f(&url, e.start_position, window, cx)
+                {
+                    // Claimed: no tap follows when it's let go.
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            });
         }
 
         let layout = l.clone();
@@ -2718,8 +2779,17 @@ impl Element for ViewElement {
                     });
                 }
             });
+        }
+        // Always there, not only once a press has drawn the view again: a tap on a touch screen
+        // is its press and its release in one go, with no frame between them. A release with
+        // no press or selection under way is nothing to this view.
+        if selectable || on_link.is_some() {
             window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble {
+                    return;
+                }
+                let s = state.read(cx);
+                if !s.selecting && s.press.is_none() {
                     return;
                 }
                 let press = state.update(cx, |s, cx| {
