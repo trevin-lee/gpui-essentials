@@ -153,7 +153,10 @@ impl StreamingMarkdown {
     }
 
     /// Called with a link's address when it's pressed, as [`TextView::on_link_click`]. The
-    /// address is what the agent wrote: check it before opening anything.
+    /// address is what the agent wrote, whatever its scheme: check it before opening anything.
+    /// [`Link::parse`](crate::openui::Link::parse) takes what a card would open (a web page, a
+    /// `tel:` number or a `mailto:` address) and [`Link::kind`](crate::openui::Link::kind) says
+    /// which, as a card's [`CardHost::open_url`](crate::CardHost::open_url) gets them.
     pub fn on_link_click(
         mut self,
         f: impl Fn(&str, &Modifiers, &mut Window, &mut App) + 'static,
@@ -163,7 +166,8 @@ impl StreamingMarkdown {
     }
 
     /// Called with a link's address and where the pointer is when a link is right-clicked or
-    /// long-pressed, as [`TextView::on_link_menu`]: true when the host took it.
+    /// long-pressed, as [`TextView::on_link_menu`]: true when the host took it. The address is
+    /// unchecked, as [`on_link_click`](Self::on_link_click)'s is.
     pub fn on_link_menu(
         mut self,
         f: impl Fn(&str, Point<Pixels>, &mut Window, &mut App) -> bool + 'static,

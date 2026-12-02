@@ -179,8 +179,17 @@ pub fn open<'a>(
     host: &Rc<TestHost>,
     width: Option<f32>,
 ) -> (Entity<CardView>, &'a mut VisualTestContext) {
+    open_with(cx, source, host.clone(), width)
+}
+
+/// [`open`] with a host of the test's own.
+pub fn open_with<'a>(
+    cx: &'a mut TestAppContext,
+    source: &str,
+    h: Rc<dyn CardHost>,
+    width: Option<f32>,
+) -> (Entity<CardView>, &'a mut VisualTestContext) {
     setup(cx);
-    let h: Rc<dyn CardHost> = host.clone();
     let source = source.to_string();
     let made: Rc<RefCell<Option<Entity<CardView>>>> = Rc::default();
     let m = made.clone();

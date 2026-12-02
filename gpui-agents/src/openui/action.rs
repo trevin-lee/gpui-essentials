@@ -1,9 +1,10 @@
 //! What pressing something in a card does, and what it sends: the contract of OpenUI's React
-//! renderer (react-lang's triggerAction, and the message text a web host builds from it). A button's steps run in
-//! order: @Set and @Reset change the card's $variables, @OpenUrl opens a link (only http and
-//! https ones), and @ToAssistant sends the agent a message as the user: the words, then any
-//! context and the form's values as JSON, exactly as a web host writes it, so the agent reads a
-//! press the same from either.
+//! renderer (react-lang's triggerAction, and the message text a web host builds from it). A
+//! button's steps run in order: @Set and @Reset change the card's $variables, @OpenUrl opens a
+//! link (a web page over http or https, a `tel:` phone number or a `mailto:` address), and
+//! @ToAssistant sends the agent a message as the user: the words, then any context and the
+//! form's values as JSON, exactly as a web host writes it, so the agent reads a press the same
+//! from either.
 
 use super::Budget;
 use super::eval::Eval;
@@ -14,17 +15,52 @@ use super::value::{
 use regex::RegexBuilder;
 use std::sync::Arc;
 
-/// An http or https address from a card, kept as data: the host opens it through its own check.
-/// One with a user name or password in it is refused, since it reads as a different site.
+/// An address from a card, kept as data: the host opens it through its own check (the
+/// renderer's `CardHost::open_url`). Three kinds get
+/// through ([`LinkKind`]):
+///
+/// - a web page: http or https, with a host, and no user name or password in it (one with them
+///   reads as a different site);
+/// - a phone number: `tel:` with a number of 3 to 20 digits, an optional leading `+`, the
+///   separators `-`, `.`, `(`, `)` and spaces, and an optional `;ext=` of digits. A `*` or `#`
+///   (a service code a phone would run when dialled) is refused. It's kept without its spaces,
+///   so `tel:+1 510 555 0100` becomes `tel:+15105550100`;
+/// - an email address: `mailto:` with one or more addresses (`name@example.com`, comma
+///   separated) and only `subject`, `body`, `cc` and `bcc` after a `?`. Anything else after
+///   it (`attach`, say, which some mail apps read as a file to attach) refuses the link.
+///
+/// Anything else (javascript:, data:, file:, a relative path) is refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Link(String);
+
+/// What a [`Link`] opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkKind {
+    /// An http or https page.
+    Web,
+    /// A `tel:` phone number.
+    Phone,
+    /// A `mailto:` email address.
+    Email,
+}
+
+/// The most digits a phone number may have (E.164's 15, an international prefix and room).
+const MAX_PHONE_DIGITS: usize = 20;
 
 impl Link {
     pub fn parse(s: &str) -> Option<Link> {
         if s.len() > 4096 {
             return None;
         }
-        let u = url::Url::parse(js_trim(s)).ok()?;
+        let s = js_trim(s);
+        let (scheme, rest) = s.split_once(':')?;
+        if scheme.eq_ignore_ascii_case("tel") {
+            return phone(rest).map(|n| Link(format!("tel:{n}")));
+        }
+        if scheme.eq_ignore_ascii_case("mailto") {
+            return email(rest).map(Link);
+        }
+        let u = url::Url::parse(s).ok()?;
         let ok = matches!(u.scheme(), "http" | "https")
             && u.host_str().is_some_and(|h| !h.is_empty())
             && u.username().is_empty()
@@ -35,6 +71,125 @@ impl Link {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    pub fn kind(&self) -> LinkKind {
+        if self.0.starts_with("tel:") {
+            LinkKind::Phone
+        } else if self.0.starts_with("mailto:") {
+            LinkKind::Email
+        } else {
+            LinkKind::Web
+        }
+    }
+}
+
+/// `%XX` escapes decoded, or None when one is broken or the result isn't UTF-8.
+fn percent_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = b.get(i + 1..i + 3)?;
+            if !hex.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
+            out.push(u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// A `tel:` link's number, checked, without its spaces: `+`, digits and the visual separators
+/// RFC 3966 allows, then an optional `;ext=` of digits.
+fn phone(rest: &str) -> Option<String> {
+    let rest = percent_decode(rest)?;
+    let (number, ext) = match rest.split_once(';') {
+        None => (rest.as_str(), None),
+        Some((n, p)) => {
+            let (k, v) = p.split_once('=')?;
+            let ok = k.eq_ignore_ascii_case("ext")
+                && (1..=8).contains(&v.len())
+                && v.bytes().all(|c| c.is_ascii_digit());
+            if !ok {
+                return None;
+            }
+            (n, Some(v))
+        }
+    };
+    let number = number.trim();
+    let digits = number.bytes().filter(u8::is_ascii_digit).count();
+    let body = number.strip_prefix('+').unwrap_or(number);
+    let ok = (3..=MAX_PHONE_DIGITS).contains(&digits)
+        && body
+            .bytes()
+            .all(|c| c.is_ascii_digit() || matches!(c, b'-' | b'.' | b'(' | b')' | b' '));
+    if !ok {
+        return None;
+    }
+    let mut out: String = number.chars().filter(|c| *c != ' ').collect();
+    if let Some(e) = ext {
+        out.push_str(";ext=");
+        out.push_str(e);
+    }
+    Some(out)
+}
+
+/// A `mailto:` link's rest, checked and written plainly: one or more addresses, then only a
+/// subject, a body and more recipients, escaped as a URL escapes them.
+fn email(rest: &str) -> Option<String> {
+    let (to, query) = match rest.split_once('?') {
+        None => (rest, None),
+        Some((t, q)) => (t, Some(q)),
+    };
+    let addresses = |list: &str| {
+        let l = percent_decode(list)?;
+        let all: Vec<&str> = l.split(',').map(str::trim).collect();
+        all.iter().all(|a| address(a)).then(|| all.join(","))
+    };
+    let mut out = format!("mailto:{}", addresses(to)?);
+    if let Some(q) = query {
+        let fields = q.split('&').filter(|f| !f.is_empty());
+        let mut sep = '?';
+        for f in fields {
+            let (k, v) = f.split_once('=').unwrap_or((f, ""));
+            let k = percent_decode(k)?.to_ascii_lowercase();
+            match k.as_str() {
+                "subject" | "body" => percent_decode(v)?,
+                "cc" | "bcc" => addresses(v)?,
+                _ => return None,
+            };
+            out.push(sep);
+            out.push_str(&k);
+            out.push('=');
+            out.push_str(v);
+            sep = '&';
+        }
+    }
+    // The url crate escapes what a URL can't hold as it is (spaces, other scripts).
+    url::Url::parse(&out).ok().map(|u| u.to_string())
+}
+
+/// An email address as a form's email rule takes one (`name@host.tld`), with none of what
+/// would end it early in a mail header or a URL.
+fn address(a: &str) -> bool {
+    let bad = |c: char| c.is_whitespace() || c.is_control() || "<>()[]\\,;:\"@?&#%".contains(c);
+    let Some((local, domain)) = a.split_once('@') else {
+        return false;
+    };
+    let Some((name, tld)) = domain.rsplit_once('.') else {
+        return false;
+    };
+    a.len() <= 254
+        && !local.is_empty()
+        && !name.is_empty()
+        && !tld.is_empty()
+        && !local.contains(bad)
+        && !domain.contains(bad)
 }
 
 /// A value from a card (a step's context) as the agent will get it.
