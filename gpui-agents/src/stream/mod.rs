@@ -15,6 +15,7 @@ use crate::draw::{Glyph, GlyphElement};
 use doc::{Doc, display, trim_blank_lines};
 
 type OnLink = Rc<dyn Fn(&str, &Modifiers, &mut Window, &mut App)>;
+type OnLinkMenu = Rc<dyn Fn(&str, Point<Pixels>, &mut Window, &mut App) -> bool>;
 type CopyLook = Rc<dyn Fn(bool, &mut Window, &mut App) -> AnyElement>;
 
 /// How long a code block's Copy button says "Copied".
@@ -58,6 +59,7 @@ pub struct StreamingMarkdown {
     style: TextViewStyle,
     selectable: bool,
     on_link: Option<OnLink>,
+    on_link_menu: Option<OnLinkMenu>,
     doc: Doc,
     writing: bool,
     /// The text changed since the blocks were last worked out.
@@ -104,6 +106,7 @@ impl StreamingMarkdown {
             style: TextViewStyle::default(),
             selectable: false,
             on_link: None,
+            on_link_menu: None,
             doc: Doc::default(),
             writing: true,
             dirty: true,
@@ -156,6 +159,16 @@ impl StreamingMarkdown {
         f: impl Fn(&str, &Modifiers, &mut Window, &mut App) + 'static,
     ) -> StreamingMarkdown {
         self.on_link = Some(Rc::new(f));
+        self
+    }
+
+    /// Called with a link's address and where the pointer is when a link is right-clicked or
+    /// long-pressed, as [`TextView::on_link_menu`]: true when the host took it.
+    pub fn on_link_menu(
+        mut self,
+        f: impl Fn(&str, Point<Pixels>, &mut Window, &mut App) -> bool + 'static,
+    ) -> StreamingMarkdown {
+        self.on_link_menu = Some(Rc::new(f));
         self
     }
 
@@ -320,6 +333,9 @@ impl Render for StreamingMarkdown {
             .trailing_caret(writing.then(|| window.text_style().color));
         if let Some(f) = self.on_link.clone() {
             view = view.on_link_click(move |url, m, window, cx| f(url, m, window, cx));
+        }
+        if let Some(f) = self.on_link_menu.clone() {
+            view = view.on_link_menu(move |url, at, window, cx| f(url, at, window, cx));
         }
         let copy = CopyButton {
             id: self.id.clone(),

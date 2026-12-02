@@ -346,3 +346,115 @@ fn copying_works_with_no_init_and_no_root() {
     let copied = vcx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
     assert_eq!(copied.as_deref(), Some("Copy me"));
 }
+
+/// A reply with a phone link the host has a menu for, a web link it doesn't, and plain words,
+/// inside a row with a right-click menu of its own.
+struct Menus {
+    menus: Rc<RefCell<Vec<String>>>,
+    clicks: Rc<RefCell<Vec<String>>>,
+    row: Rc<RefCell<usize>>,
+}
+
+impl Render for Menus {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (menus, clicks, row) = (self.menus.clone(), self.clicks.clone(), self.row.clone());
+        div()
+            .id("row")
+            .p(px(10.))
+            .w(px(600.))
+            .on_mouse_down(MouseButton::Right, move |_, _, _| *row.borrow_mut() += 1)
+            .child(
+                div().debug_selector(|| "menus".into()).child(
+                    TextView::markdown(
+                        "menus",
+                        "[555 0100 call](tel:5550100) [the website](https://example.test)\n\nNo links here at all.",
+                    )
+                    .selectable(true)
+                    .on_link_click(move |url, _, _, _| clicks.borrow_mut().push(url.to_string()))
+                    .on_link_menu(move |url, _, _, _| {
+                        menus.borrow_mut().push(url.to_string());
+                        url.starts_with("tel:")
+                    }),
+                ),
+            )
+    }
+}
+
+#[test]
+fn a_right_click_or_a_long_press_on_a_link_is_the_hosts_menu() {
+    use gpui::{TouchEvent, TouchId, TouchPhase};
+    let mut cx = app();
+    cx.update(gpui_core::init);
+    let (menus, clicks, row) = (
+        Rc::<RefCell<Vec<String>>>::default(),
+        Rc::<RefCell<Vec<String>>>::default(),
+        Rc::new(RefCell::new(0)),
+    );
+    let (m, c, r) = (menus.clone(), clicks.clone(), row.clone());
+    let (_, vcx) = cx.add_window_view(move |window, cx| {
+        let v = cx.new(|_| Menus {
+            menus: m,
+            clicks: c,
+            row: r,
+        });
+        Root::new(v, window, cx)
+    });
+    vcx.update(|window, _| window.activate_window());
+    vcx.run_until_parked();
+    let b = vcx.debug_bounds("menus").unwrap();
+    let first = point(b.left() + px(10.), b.top() + px(8.));
+    let right_click = |vcx: &mut VisualTestContext, at| {
+        vcx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        vcx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        vcx.run_until_parked();
+    };
+    // On the phone link: the host's menu, which takes it, so the row's doesn't open.
+    right_click(vcx, first);
+    assert_eq!(*menus.borrow(), ["tel:5550100"]);
+    assert_eq!(*row.borrow(), 0);
+    // Off any link: the row's.
+    right_click(vcx, point(b.left() + px(10.), b.bottom() - px(6.)));
+    assert_eq!(menus.borrow().len(), 1);
+    assert_eq!(*row.borrow(), 1);
+    // On the web link, which the host leaves be: asked, then the row's.
+    let mut x = b.left() + px(120.);
+    while menus.borrow().len() < 2 && x < b.right() {
+        right_click(vcx, point(x, first.y));
+        x += px(8.);
+    }
+    assert_eq!(
+        menus.borrow().last().map(String::as_str),
+        Some("https://example.test")
+    );
+    assert!(*row.borrow() >= 2);
+    assert!(clicks.borrow().is_empty(), "a right-click isn't a press");
+    // A finger held on the phone link: the menu, and letting go isn't a tap on it.
+    let touch = |vcx: &mut VisualTestContext, phase| {
+        vcx.simulate_event(TouchEvent {
+            id: TouchId(1),
+            phase,
+            position: first,
+            predicted_position: None,
+            force: None,
+        });
+        vcx.run_until_parked();
+    };
+    // A short touch on it is a tap: the link's press.
+    touch(vcx, TouchPhase::Started);
+    touch(vcx, TouchPhase::Ended);
+    vcx.executor().advance_clock(Duration::from_millis(800));
+    vcx.run_until_parked();
+    assert_eq!(*clicks.borrow(), ["tel:5550100"]);
+    clicks.borrow_mut().clear();
+    let n = menus.borrow().len();
+    touch(vcx, TouchPhase::Started);
+    vcx.executor().advance_clock(Duration::from_millis(800));
+    vcx.run_until_parked();
+    assert_eq!(menus.borrow().len(), n + 1);
+    assert_eq!(
+        menus.borrow().last().map(String::as_str),
+        Some("tel:5550100")
+    );
+    touch(vcx, TouchPhase::Ended);
+    assert!(clicks.borrow().is_empty(), "{:?}", clicks.borrow());
+}
