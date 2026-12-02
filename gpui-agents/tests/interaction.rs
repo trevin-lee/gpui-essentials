@@ -6,10 +6,14 @@
 
 mod common;
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use common::*;
 use gpui::*;
+use gpui_agents::openui::{Link, LinkKind};
+use gpui_agents::{CardEvent, CardHost, CardTheme};
 use serde_json::json;
 // The built-in #[test] (which GPUI's test attribute expands to), not GPUI's, which
 // gpui::* brings in.
@@ -64,6 +68,124 @@ fn only_web_links_reach_the_host(cx: &mut TestAppContext) {
     assert_eq!(host.sent.borrow().as_slice(), ["still sent"]);
     click(cx, "item:Bad link");
     assert_eq!(host.opened.borrow().len(), 1);
+}
+
+/// A phone number or an email address, from a button, a legacy action or a link in Markdown,
+/// opens in the platform's app (App::open_url) when the host leaves `open_url` as it is; a web
+/// page still goes to `open_link`, and a dial code or a mail app's attachment never opens.
+#[gpui::test]
+fn phone_numbers_and_email_addresses_open_in_the_platforms_app(cx: &mut TestAppContext) {
+    let host = TestHost::new(Images::Refuse);
+    let program = r#"root = Stack([Button("Call", @OpenUrl("tel:+1 510 555 0100")), Button("Mail", @OpenUrl("mailto:hi@example.com?subject=Table for two")), Button("Code", @OpenUrl("tel:*21#")), Button("Attach", @OpenUrl("mailto:hi@example.com?attach=/etc/passwd")), Button("Legacy", {type: "open_url", url: "tel:+44 20 7946 0000"}), Button("Web", @OpenUrl("https://example.com/menu")), TextContent("[Call us](tel:+15105550199)")])"#;
+    let (card, cx) = open(cx, program, &host, Some(400.));
+    let events: Rc<RefCell<Vec<CardEvent>>> = Rc::default();
+    let e = events.clone();
+    let _sub = cx.update(|_, cx| {
+        cx.subscribe(&card, move |_, ev: &CardEvent, _| {
+            e.borrow_mut().push(ev.clone())
+        })
+    });
+    click(cx, "button:Call");
+    assert_eq!(cx.opened_url().as_deref(), Some("tel:+15105550100"));
+    click(cx, "button:Mail");
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("mailto:hi@example.com?subject=Table%20for%20two")
+    );
+    click(cx, "button:Code");
+    click(cx, "button:Attach");
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("mailto:hi@example.com?subject=Table%20for%20two"),
+        "a dial code and an attachment open nothing"
+    );
+    click(cx, "button:Legacy");
+    assert_eq!(cx.opened_url().as_deref(), Some("tel:+442079460000"));
+    let link = cx.debug_bounds("t:md:r.c6").expect("the Markdown");
+    cx.simulate_click(link.origin + point(px(8.), px(8.)), Modifiers::none());
+    draw(cx);
+    assert_eq!(cx.opened_url().as_deref(), Some("tel:+15105550199"));
+    assert!(
+        host.opened.borrow().is_empty(),
+        "open_link has only web pages"
+    );
+    click(cx, "button:Web");
+    assert_eq!(
+        host.opened.borrow().as_slice(),
+        ["https://example.com/menu"]
+    );
+    assert_eq!(cx.opened_url().as_deref(), Some("tel:+15105550199"));
+    let opened: Vec<String> = events
+        .borrow()
+        .iter()
+        .filter_map(|e| match e {
+            CardEvent::Open(l) => Some(l.as_str().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        opened,
+        [
+            "tel:+15105550100",
+            "mailto:hi@example.com?subject=Table%20for%20two",
+            "tel:+442079460000",
+            "tel:+15105550199",
+            "https://example.com/menu"
+        ]
+    );
+}
+
+/// A host that decides every link itself, by `open_url`.
+struct DecidesLinks {
+    inner: Rc<TestHost>,
+    urls: RefCell<Vec<(String, LinkKind)>>,
+}
+
+impl CardHost for DecidesLinks {
+    fn theme(&self, cx: &App) -> CardTheme {
+        self.inner.theme(cx)
+    }
+
+    fn send(&self, text: &str, cx: &mut App) {
+        self.inner.send(text, cx);
+    }
+
+    fn open_link(&self, link: &Link, cx: &mut App) {
+        self.inner.open_link(link, cx);
+    }
+
+    fn open_url(&self, link: &Link, _: &mut App) {
+        self.urls
+            .borrow_mut()
+            .push((link.as_str().to_string(), link.kind()));
+    }
+}
+
+#[gpui::test]
+fn a_host_that_overrides_open_url_decides_every_link(cx: &mut TestAppContext) {
+    let inner = TestHost::new(Images::Refuse);
+    let host = Rc::new(DecidesLinks {
+        inner: inner.clone(),
+        urls: RefCell::default(),
+    });
+    let program = r#"root = Stack([Button("Call", @OpenUrl("tel:+1 510 555 0100")), Button("Web", @OpenUrl("https://example.com/menu")), TextContent("Or write to hi@example.com")])"#;
+    let (_, cx) = open_with(cx, program, host.clone(), Some(400.));
+    click(cx, "button:Call");
+    click(cx, "button:Web");
+    // GitHub's Markdown makes a bare address a mailto: link; "Or write to " comes first.
+    let md = cx.debug_bounds("t:md:r.c2").expect("the Markdown");
+    cx.simulate_click(md.origin + point(px(120.), px(8.)), Modifiers::none());
+    draw(cx);
+    assert_eq!(
+        host.urls.borrow().as_slice(),
+        [
+            ("tel:+15105550100".to_string(), LinkKind::Phone),
+            ("https://example.com/menu".to_string(), LinkKind::Web),
+            ("mailto:hi@example.com".to_string(), LinkKind::Email),
+        ]
+    );
+    assert_eq!(cx.opened_url(), None, "nothing opened by the card");
+    assert!(inner.opened.borrow().is_empty());
 }
 
 /// A step's details are Markdown, as react-ui draws them: its link goes to the host.

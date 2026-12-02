@@ -872,7 +872,7 @@ fn image_sources_are_data_for_the_host_to_judge() {
 }
 
 #[test]
-fn links_open_only_over_http() {
+fn links_open_only_where_they_should() {
     let (_, _, c) = card(&sample("hostile-links"));
     let steps: Vec<Vec<Step>> = children(&c.root)
         .iter()
@@ -908,6 +908,81 @@ fn links_open_only_over_http() {
             .as_deref(),
         Some("https://example.com/")
     );
+}
+
+#[test]
+fn phone_numbers_and_email_addresses_open_checked() {
+    let kept = [
+        ("tel:+1 510 555 0100", "tel:+15105550100", LinkKind::Phone),
+        (
+            "TEL:+1-510-555-0100",
+            "tel:+1-510-555-0100",
+            LinkKind::Phone,
+        ),
+        (
+            "tel:(510) 555.0100;ext=12",
+            "tel:(510)555.0100;ext=12",
+            LinkKind::Phone,
+        ),
+        (
+            "tel:+1%20510%20555%200100",
+            "tel:+15105550100",
+            LinkKind::Phone,
+        ),
+        (" tel:911 ", "tel:911", LinkKind::Phone),
+        (
+            "mailto:hi@example.com",
+            "mailto:hi@example.com",
+            LinkKind::Email,
+        ),
+        (
+            "MailTo:hi@example.com",
+            "mailto:hi@example.com",
+            LinkKind::Email,
+        ),
+        (
+            "mailto:a@example.com, b@example.org?subject=Hello there&cc=c@example.net",
+            "mailto:a@example.com,b@example.org?subject=Hello%20there&cc=c@example.net",
+            LinkKind::Email,
+        ),
+        ("https://example.com", "https://example.com/", LinkKind::Web),
+    ];
+    for (given, want, kind) in kept {
+        let link = Link::parse(given).unwrap_or_else(|| panic!("{given} refused"));
+        assert_eq!((link.as_str(), link.kind()), (want, kind), "{given}");
+    }
+    for refused in [
+        "tel:",
+        "tel:12",
+        // A service code a phone runs when it's dialled.
+        "tel:*21#",
+        "tel:+1 510 555 0100#",
+        "tel:%2A21%23",
+        "tel:abc",
+        "tel:++15105550100",
+        "tel:1+5105550100",
+        "tel:+15105550100;ext=",
+        "tel:+15105550100;phone-context=example.com",
+        "tel:123456789012345678901",
+        "tel:+1%2",
+        "mailto:",
+        "mailto:nobody",
+        "mailto:a@b",
+        "mailto:@example.com",
+        "mailto:a b@example.com",
+        "mailto:<hi@example.com>",
+        "mailto:hi@example.com,",
+        "mailto:hi%40x.example@example.com",
+        // A file some mail apps attach.
+        "mailto:hi@example.com?attach=/etc/passwd",
+        "mailto:hi@example.com?to=x@example.com",
+        "mailto:hi@example.com?cc=nobody",
+        "mailto:?to=hi@example.com",
+        "sms:+15105550100",
+        "facetime:+15105550100",
+    ] {
+        assert_eq!(Link::parse(refused), None, "{refused}");
+    }
 }
 
 #[test]
