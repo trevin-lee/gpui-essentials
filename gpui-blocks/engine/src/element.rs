@@ -215,6 +215,7 @@ impl RenderOnce for BlockEditor {
                 .map(|highlighter| super::draw::Highlighting { highlighter, cache })
         };
         let own_extensions = self.state.read(cx).model.doc.ext.clone();
+        let table_scrolls = self.state.read(cx).table_scrolls.clone();
         let draw_cx = super::draw::DrawCx {
             base: &typography,
             body_size,
@@ -238,6 +239,7 @@ impl RenderOnce for BlockEditor {
                 .content
                 .map(|c| c.size.width)
                 .filter(|w| *w > px(0.)),
+            tables: Some(&table_scrolls),
         };
         let mut children: Vec<AnyElement> = Vec::new();
         {
@@ -461,6 +463,7 @@ impl RenderOnce for BlockEditor {
                                 leaves: &ghost_leaves,
                                 ..draw_cx.leaves
                             },
+                            tables: None,
                             ..draw_cx
                         };
                         let trees: Vec<super::draw::Tree> = held[held_ix..]
@@ -701,18 +704,26 @@ impl EditorRoot {
         if !state.reveal.get() {
             return;
         }
-        let (Some(handle), Some(pos)) = (state.scroll_handle.clone(), state.model.caret()) else {
+        let Some(pos) = state.model.caret() else {
             state.reveal.set(false);
             return;
         };
-        let Some(caret) = state
+        let caret = state
             .frame
             .borrow()
-            .caret_bounds(pos, self.style.caret_width())
-        else {
+            .caret_bounds(pos, self.style.caret_width());
+        let Some(handle) = state.scroll_handle.clone() else {
+            if let Some(caret) = caret {
+                reveal_in_table(state, pos, caret, window);
+            }
+            state.reveal.set(false);
+            return;
+        };
+        let Some(caret) = caret else {
             return;
         };
         state.reveal.set(false);
+        reveal_in_table(state, pos, caret, window);
         // The scroll owner stays at the region edge; text and the revealed
         // caret stay inside the root's presentation inset at either scroll end.
         let padding = self
@@ -800,6 +811,15 @@ impl Element for EditorRoot {
             {
                 let state = self.state.read(cx);
                 let doc = &state.model.doc;
+                // The box each table shows in, from its scroll handle; tables gone from the
+                // document drop theirs.
+                let mut scrolls = state.table_scrolls.borrow_mut();
+                scrolls.retain(|key, _| {
+                    self.snapshot
+                        .tables
+                        .iter()
+                        .any(|(table, _)| table.as_u64() == *key)
+                });
                 let shapes: Vec<super::frame::TableShape> = self
                     .snapshot
                     .tables
@@ -807,8 +827,10 @@ impl Element for EditorRoot {
                     .map(|(table, _)| super::frame::TableShape {
                         table: *table,
                         grid: super::table::grid(doc, *table),
+                        view: scrolls.get(&table.as_u64()).map(|handle| handle.bounds()),
                     })
                     .collect();
+                drop(scrolls);
                 let pad = window.rem_size() * super::draw::CELL_PAD_REMS;
                 frame.layout_tables(&shapes, pad);
             }
@@ -943,7 +965,7 @@ impl Element for EditorRoot {
                         ids.iter()
                             .any(|id| *id == leaf.info.block || path.contains(id))
                     })
-                    .map(|leaf| leaf.bounds())
+                    .map(|leaf| leaf.visible_bounds())
                     .reduce(|a, b| a.union(&b))
             });
 
@@ -1028,6 +1050,10 @@ impl Element for EditorRoot {
                 point(a.x, a.y + leaf.line_height() - thickness),
                 size((b.x - a.x).max(thickness), thickness),
             );
+            // Not past the box of a table scrolled sideways.
+            let underline = leaf
+                .table_view
+                .map_or(underline, |(_, view)| underline.intersect(&view));
             window.paint_quad(fill(underline, style.composition_underline()));
         }
         if let Some(line) = drop_line {
@@ -1036,6 +1062,10 @@ impl Element for EditorRoot {
         if show_caret
             && let Some(pos) = caret
             && let Some(b) = frame.caret_bounds(pos, style.caret_width())
+            // Not in a cell scrolled out of its table's box.
+            && frame
+                .leaf(pos.block)
+                .is_none_or(|leaf| leaf.caret_shows(pos.offset))
         {
             // Whole device pixels, like the input caret: a 1px line at a
             // fractional x would blur over two pixels.
@@ -1208,6 +1238,53 @@ impl Element for EditorRoot {
                 });
             }
         });
+    }
+}
+
+/// The caret at `pos` (drawn at `caret`) in a cell of a table scrolled sideways, out of the
+/// table's box or at its edge: scroll the table so the caret's whole column shows, or when the
+/// column is wider than the box, the caret a cell's padding clear of the edge.
+fn reveal_in_table(
+    state: &BlockEditorState,
+    pos: super::position::BlockPosition,
+    caret: Bounds<Pixels>,
+    window: &mut Window,
+) {
+    let frame = state.frame.borrow();
+    let Some((table, view)) = frame.leaf(pos.block).and_then(|leaf| leaf.table_view) else {
+        return;
+    };
+    let Some(handle) = state.table_scrolls.borrow().get(&table.as_u64()).cloned() else {
+        return;
+    };
+    let margin = frame.rem_size * super::draw::CELL_PAD_REMS;
+    if caret.left() >= view.left() + margin && caret.right() <= view.right() - margin {
+        return;
+    }
+    // The column the caret is in, its border included.
+    let rule = px(1.);
+    let column = frame
+        .grids
+        .iter()
+        .find(|g| g.table == table)
+        .and_then(|g| {
+            g.cols
+                .iter()
+                .find(|(l, r)| caret.left() >= *l && caret.left() < *r)
+        })
+        .map(|(l, r)| (*l - rule, *r + rule))
+        .filter(|(l, r)| *r - *l <= view.size.width);
+    let (left, right) = column.unwrap_or((caret.left() - margin, caret.right() + margin));
+    let mut offset = handle.offset();
+    if left < view.left() {
+        offset.x += view.left() - left;
+    } else if right > view.right() {
+        offset.x -= right - view.right();
+    }
+    offset.x = offset.x.clamp(-handle.max_offset().x, px(0.));
+    if offset != handle.offset() {
+        handle.set_offset(offset);
+        window.refresh();
     }
 }
 

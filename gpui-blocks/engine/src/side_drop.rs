@@ -73,7 +73,7 @@ impl BlockEditorState {
                 continue;
             };
             if let Some((_, bounds)) = out.iter_mut().find(|(id, _)| id == child) {
-                let b = leaf.bounds();
+                let b = leaf.visible_bounds();
                 *bounds = Some(bounds.map_or(b, |a| a.union(&b)));
             }
         }

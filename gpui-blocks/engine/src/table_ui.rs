@@ -40,7 +40,8 @@ impl BlockEditorState {
     /// above its header cell and the hovered row's grip at its left edge.
     /// Column and row boxes come from the frame's rebuilt table grid
     /// (`FrameLayout::layout_tables`), so they match the drawn cells for
-    /// every alignment, after scrolling and resizing.
+    /// every alignment, after scrolling and resizing; a table scrolled
+    /// sideways shows them only over what shows of it.
     pub fn table_grips_at(&self, at: Point<Pixels>) -> Vec<(BlockId, TableLine, Bounds<Pixels>)> {
         let frame = self.frame.borrow();
         let mut out = Vec::new();
@@ -63,7 +64,9 @@ impl BlockEditorState {
                 .or_else(|| (x >= b.right() - px(2.)).then(|| g.cols.len() - 1))
                 .or_else(|| (x < g.cols[0].0).then_some(0));
             if let Some(c) = col {
+                // Over what shows of the column, in a table scrolled sideways.
                 let (l, r) = g.cols[c];
+                let (l, r) = (l.max(b.left()), r.min(b.right()));
                 let mid = (l + r) / 2.;
                 out.push((
                     g.table,

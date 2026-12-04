@@ -33,6 +33,7 @@ pub(crate) fn into_frame(
             frame.leaves.push(LeafGeom {
                 info: *info,
                 geometry,
+                table_view: None,
             });
         }
     }
@@ -42,11 +43,34 @@ pub(crate) fn into_frame(
 pub(crate) struct LeafGeom {
     pub(crate) info: LeafInfo,
     geometry: OwnLeaf,
+    /// A table cell's: its table and the box the table shows in, which a table scrolled
+    /// sideways clips its cells to (`layout_tables`).
+    pub(crate) table_view: Option<(BlockId, Bounds<Pixels>)>,
 }
 
 impl LeafGeom {
+    /// Where the text was laid out, window coordinates; in a table scrolled sideways, partly or
+    /// wholly outside what shows (see [`Self::visible_bounds`]).
     pub(crate) fn bounds(&self) -> Bounds<Pixels> {
         self.geometry.bounds()
+    }
+
+    /// The part of [`Self::bounds`] that shows: a table cell's is cut to the table's box (no
+    /// wider than nothing at its edge when scrolled out of it).
+    pub(crate) fn visible_bounds(&self) -> Bounds<Pixels> {
+        let b = self.bounds();
+        match self.table_view {
+            Some((_, view)) => clip_x(b, view.left(), view.right()),
+            None => b,
+        }
+    }
+
+    /// Whether the caret at `offset` shows: not in a table cell scrolled out of the table's box.
+    pub(crate) fn caret_shows(&self, offset: usize) -> bool {
+        self.table_view.is_none_or(|(_, view)| {
+            let x = self.caret_point(offset).x;
+            x >= view.left() - px(1.) && x <= view.right()
+        })
     }
 
     pub(crate) fn line_height(&self) -> Pixels {
@@ -142,7 +166,10 @@ impl FrameLayout {
         // Inside a table cell's box (padding and slack included): that
         // cell. Leaf bottoms are not monotonic across a table row whose
         // cells wrap to different heights, so the search below can miss.
-        if let Some((cell, _)) = self.cell_boxes.iter().find(|(_, b)| b.contains(&at))
+        if let Some((cell, _)) = self
+            .cell_boxes
+            .iter()
+            .find(|(_, b)| b.size.width > px(0.) && b.contains(&at))
             && let Some(leaf) = self.leaf(*cell)
         {
             return Some(BlockPosition::new(*cell, leaf.offset_at(at)));
@@ -180,13 +207,21 @@ impl FrameLayout {
                 .get(&leaf.info.block)
                 .copied()
                 .unwrap_or_else(|| leaf.bounds());
-            if x < b.left() {
-                b.left() - x
-            } else if x > b.right() {
-                x - b.right()
+            // A cell scrolled out of its table's box (nothing left of it at the box's edge)
+            // loses to the one that shows there.
+            let hidden = if b.size.width <= px(0.) {
+                px(1.)
             } else {
                 px(0.)
-            }
+            };
+            hidden
+                + if x < b.left() {
+                    b.left() - x
+                } else if x > b.right() {
+                    x - b.right()
+                } else {
+                    px(0.)
+                }
         };
         (lo..=hi)
             .min_by(|a, b| {
@@ -269,18 +304,30 @@ impl FrameLayout {
 #[derive(Clone, Debug)]
 pub(crate) struct TableGeom {
     pub(crate) table: BlockId,
-    /// Column `(left, right)` edges, slack and divider included.
+    /// Column `(left, right)` edges, slack and divider included. In a table scrolled sideways,
+    /// where they are laid out, partly outside `bounds`.
     pub(crate) cols: Vec<(Pixels, Pixels)>,
     /// Row `(top, bottom)` edges, padding included.
     pub(crate) rows: Vec<(Pixels, Pixels)>,
-    /// The table's frame.
+    /// The table's frame, as much of it as shows: a table wider than its box, scrolled
+    /// sideways, is cut to the box.
     pub(crate) bounds: Bounds<Pixels>,
 }
 
-/// A table as the layout pass needs it: its cell ids by row.
+/// A table as the layout pass needs it: its cell ids by row, and the box it was drawn in (its
+/// scroll container's bounds, `None` when it has none).
 pub(crate) struct TableShape {
     pub(crate) table: BlockId,
     pub(crate) grid: Vec<Vec<BlockId>>,
+    pub(crate) view: Option<Bounds<Pixels>>,
+}
+
+/// `b` cut to the columns `left..right`, keeping its height: no wider than nothing at the
+/// nearer edge when it lies wholly outside.
+fn clip_x(b: Bounds<Pixels>, left: Pixels, right: Pixels) -> Bounds<Pixels> {
+    let l = b.left().clamp(left, right);
+    let r = b.right().clamp(left, right).max(l);
+    Bounds::from_corners(point(l, b.top()), point(r, b.bottom()))
 }
 
 /// The width of the lines between a table's rows and round it (`draw.rs`).
@@ -289,7 +336,9 @@ const RULE: f32 = 1.;
 impl FrameLayout {
     /// Rebuild each table's column and row boxes from where its cells' text was laid out: each
     /// cell's text sits `pad` inside its box, a line `RULE` wide closes every row but the last,
-    /// and the table's border is round them all (`draw::table_element`).
+    /// and the table's border is round them all (`draw::table_element`). A table wider than the
+    /// box it shows in (scrolled sideways) has its frame, its cells' boxes and its cells cut to
+    /// that box, so hit tests, grips and handles only find what shows.
     pub(crate) fn layout_tables(&mut self, shapes: &[TableShape], pad: Pixels) {
         self.grids.clear();
         self.cell_boxes.clear();
@@ -332,21 +381,42 @@ impl FrameLayout {
             if row_spans.len() != shape.grid.len() {
                 continue;
             }
+            let (l, r) = (col_spans[0].0, col_spans[cols - 1].1);
+            let (t, b) = (row_spans[0].0, row_spans[row_spans.len() - 1].1);
+            let frame = Bounds::from_corners(point(l - rule, t - rule), point(r + rule, b + rule));
+            // What shows of the table: its frame, cut to the box it scrolls in.
+            let (view_l, view_r) = shape
+                .view
+                .filter(|v| v.size.width > px(0.))
+                .map_or((frame.left(), frame.right()), |v| {
+                    (frame.left().max(v.left()), frame.right().min(v.right()))
+                });
+            let view = clip_x(frame, view_l, view_r);
             for (r, row) in shape.grid.iter().enumerate() {
                 for (c, cell) in row.iter().enumerate() {
                     let (l, rt) = col_spans[c];
                     let (t, b) = row_spans[r];
-                    self.cell_boxes
-                        .insert(*cell, Bounds::from_corners(point(l, t), point(rt, b)));
+                    self.cell_boxes.insert(
+                        *cell,
+                        clip_x(
+                            Bounds::from_corners(point(l, t), point(rt, b)),
+                            view_l,
+                            view_r,
+                        ),
+                    );
+                    if let Some(ix) = self.index.get(cell) {
+                        self.leaves[*ix].table_view = Some((shape.table, view));
+                    }
                 }
             }
-            let (l, r) = (col_spans[0].0, col_spans[cols - 1].1);
-            let (t, b) = (row_spans[0].0, row_spans[row_spans.len() - 1].1);
+            if let Some((_, bounds)) = self.tables.iter_mut().find(|(t, _)| *t == shape.table) {
+                *bounds = clip_x(*bounds, view_l, view_r);
+            }
             self.grids.push(TableGeom {
                 table: shape.table,
                 cols: col_spans,
                 rows: row_spans,
-                bounds: Bounds::from_corners(point(l - rule, t - rule), point(r + rule, b + rule)),
+                bounds: view,
             });
         }
     }

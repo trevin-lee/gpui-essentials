@@ -47,7 +47,7 @@ Sizes are relative to the body font size (the editor's inherited text size).
 | Highlight (`<mark>`) | its colour behind, the text in a readable colour on it |
 | Quote | muted text, a 2 px left border, padding 0.9 × body |
 | Picture | its own size, narrowed to the line in its ratio; a square 0.75 × the line height while it loads; centred on the text's middle; without the host's loader, its description (or "Image") in the line's style |
-| Table | drawn as gpui-core's TextView draws tables (the web's look), not as GPUI Kit did: columns of equal width, cells padded half a rem, the header in semibold, a 1 px line between rows and a 1 px border with `radius_md` corners round the table, no fill; each column's text laid out to its alignment |
+| Table | drawn as gpui-core's TextView draws tables (the web's look), not as GPUI Kit did: as wide as the text column, its columns sharing that width by how much text each holds (the longest cell's characters, between a floor and a cap), none narrower than 7.5 rems, the table scrolling sideways in its own box when those minimums don't fit; cells padded half a rem, the header in semibold, a 1 px line between rows and a 1 px border with `radius_md` corners round the table, no fill; each column's text laid out to its alignment |
 | Rule | 1.6 × body above and below |
 | Code block | mono, line height 1.6, padding 16 px sides, 14 px top (28 with a language label) and bottom, the code background and a border |
 
