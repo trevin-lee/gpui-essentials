@@ -139,7 +139,17 @@ pub struct TextViewStyle {
     pub inline_code: InlineCodeStyle,
     /// Colours over the theme's, for a host with a palette of its own.
     pub colors: TextViewColors,
+    /// The pictures for images, from the host by their address (`![alt](address)`): one it
+    /// has is drawn in the image's place, at its own size or narrower to fit; one it hasn't
+    /// stays its description. Nothing is fetched here: the host fetches what it trusts (a
+    /// file beside the document, say) and answers with it once it's decoded.
+    pub images: Option<ImageFn>,
+    /// Changes when the host's answers do (a picture arrived): the view is laid out again.
+    pub images_version: u64,
 }
+
+/// The host's pictures for a [`TextView`]'s images ([`TextViewStyle::images`]).
+pub type ImageFn = Arc<dyn Fn(&str) -> Option<Arc<gpui::RenderImage>> + Send + Sync + 'static>;
 
 /// Inline code's look in a [`TextView`]; every part optional.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -210,6 +220,8 @@ impl Default for TextViewStyle {
             highlight: None,
             inline_code: InlineCodeStyle::default(),
             colors: TextViewColors::default(),
+            images: None,
+            images_version: 0,
         }
     }
 }
@@ -308,6 +320,19 @@ impl TextView {
 
     pub fn style(mut self, style: TextViewStyle) -> Self {
         self.style = style;
+        self
+    }
+
+    /// Draws an image whose address `f` has a picture for as that picture (see
+    /// [`TextViewStyle::images`]); `version` changes when `f`'s answers do. Call it after
+    /// [`style`](Self::style), which replaces the whole style.
+    pub fn images(
+        mut self,
+        version: u64,
+        f: impl Fn(&str) -> Option<Arc<gpui::RenderImage>> + Send + Sync + 'static,
+    ) -> Self {
+        self.style.images = Some(Arc::new(f));
+        self.style.images_version = version;
         self
     }
 
@@ -704,6 +729,15 @@ struct Leaf {
     separator: &'static str,
     /// Its inline formulas typeset, each in an inline box of the paragraph's.
     maths: Rc<Vec<InlineMath>>,
+    /// Its pictures, each in an inline box of the paragraph's.
+    images: Rc<Vec<InlineImage>>,
+}
+
+/// A picture in a paragraph's inline box (at `offset`, its U+FFFC).
+#[derive(Debug)]
+struct InlineImage {
+    offset: usize,
+    image: Arc<gpui::RenderImage>,
 }
 
 /// An inline formula typeset in a paragraph's inline box (at `offset`, its U+FFFC).
@@ -1126,10 +1160,32 @@ fn lay(
         }
         let sep = if out.leaves.is_empty() { "" } else { "\n\n" };
         match b {
-            Block::Paragraph(p) => y = leaf(p, &cx.base, x, width, y, sep, out, window),
+            Block::Paragraph(p) => {
+                y = leaf(
+                    p,
+                    &cx.base,
+                    x,
+                    width,
+                    y,
+                    sep,
+                    cx.style.images.as_ref(),
+                    out,
+                    window,
+                )
+            }
             Block::Heading(level, p) => {
                 let s = cx.heading(*level);
-                y = leaf(p, &s, x, width, y, sep, out, window);
+                y = leaf(
+                    p,
+                    &s,
+                    x,
+                    width,
+                    y,
+                    sep,
+                    cx.style.images.as_ref(),
+                    out,
+                    window,
+                );
             }
             Block::Code { text, lang } => {
                 y = lay_code(
@@ -1304,6 +1360,7 @@ fn lay_table(
                 paragraph: Rc::new(typeset.unwrap_or(p)),
                 separator: sep,
                 maths: Rc::new(maths),
+                images: Rc::default(),
             });
             row_bottom = row_bottom.max(row_top + pad * 2. + h);
         }
@@ -1444,6 +1501,7 @@ fn lay_code(
             // The code's lines join with a line end when copied.
             separator: if i == 0 { sep } else { "\n" },
             maths: Rc::default(),
+            images: Rc::default(),
         });
         y += laid.laid.height;
         kept.push(laid);
@@ -1802,10 +1860,15 @@ fn leaf(
     width: Pixels,
     y: Pixels,
     sep: &'static str,
+    images: Option<&ImageFn>,
     out: &mut ViewLayout,
     window: &mut Window,
 ) -> Pixels {
     let (p, maths) = with_maths(p, s);
+    let (p, pictures) = match images {
+        Some(f) => with_images(p, f, width),
+        None => (p, Vec::new()),
+    };
     let l = ParagraphLayout::new(&p, s, width, window);
     let h = l.height;
     out.leaves.push(Leaf {
@@ -1814,8 +1877,63 @@ fn leaf(
         paragraph: Rc::new(p.into_owned()),
         separator: sep,
         maths: Rc::new(maths),
+        images: Rc::new(pictures),
     });
     y + h
+}
+
+/// `p` with the images its host has pictures for in inline boxes of their size (no wider than
+/// `width`, keeping their shape), drawn by the view; the others stay their description.
+fn with_images<'a>(
+    p: std::borrow::Cow<'a, Paragraph>,
+    f: &ImageFn,
+    width: Pixels,
+) -> (std::borrow::Cow<'a, Paragraph>, Vec<InlineImage>) {
+    use super::paragraph::InlineBox;
+    if !p.spans.iter().any(|(_, m)| m.image.is_some()) {
+        return (p, Vec::new());
+    }
+    let mut out = Paragraph::default();
+    let mut images = Vec::new();
+    // The math boxes already in it, kept where they are.
+    let mut boxes = p.boxes.iter().peekable();
+    for (r, m) in &p.spans {
+        match m.image.as_ref().and_then(|src| f(src)) {
+            Some(image) => {
+                let natural = image.size(0);
+                let (w, h) = (
+                    px(natural.width.0.max(1) as f32),
+                    px(natural.height.0.max(1) as f32),
+                );
+                let scale = if w > width { width / w } else { 1. };
+                let (w, h) = (w * scale, h * scale);
+                images.push(InlineImage {
+                    offset: out.text.len(),
+                    image,
+                });
+                out.push_box(InlineBox {
+                    width: w,
+                    height: h,
+                    baseline: h,
+                });
+            }
+            None => {
+                // Text, and any math box inside it, as it was.
+                let mut at = r.start;
+                while let Some((o, b)) = boxes.peek().copied().filter(|(o, _)| *o < r.end) {
+                    boxes.next();
+                    if *o < at {
+                        continue;
+                    }
+                    out.push(&p.text[at..*o], m.clone());
+                    out.push_box(*b);
+                    at = *o + super::paragraph::BOX.len_utf8();
+                }
+                out.push(&p.text[at..r.end], m.clone());
+            }
+        }
+    }
+    (std::borrow::Cow::Owned(out), images)
 }
 
 /// `p` with its inline math typeset: each formula that can be is an inline box of its size
@@ -1930,6 +2048,8 @@ impl TextViewStyle {
                 .map(|f| Arc::as_ptr(f) as *const ())),
             ptr(self.block_gap.as_ref().map(|f| Arc::as_ptr(f) as *const ())),
             ptr(self.highlight.as_ref().map(|f| Arc::as_ptr(f) as *const ())),
+            ptr(self.images.as_ref().map(|f| Arc::as_ptr(f) as *const ())),
+            self.images_version,
         )
             .hash(&mut h);
         h.finish()
@@ -2620,6 +2740,22 @@ impl Element for ViewElement {
                 tests::PAINTED.with(|n| n.set(n.get() + 1));
                 window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
                     leaf.layout.paint(o + leaf.origin, window, cx);
+                    if !leaf.images.is_empty() {
+                        let boxes = leaf.layout.boxes();
+                        for i in leaf.images.iter() {
+                            if let Some((_, b)) = boxes.iter().find(|(at, _)| *at == i.offset) {
+                                let at = Bounds::new(o + leaf.origin + b.origin, b.size);
+                                let _ = window.paint_image(
+                                    at,
+                                    at,
+                                    Corners::default(),
+                                    i.image.clone(),
+                                    0,
+                                    false,
+                                );
+                            }
+                        }
+                    }
                     #[cfg(feature = "math")]
                     if !leaf.maths.is_empty() {
                         let boxes = leaf.layout.boxes();
@@ -2827,6 +2963,9 @@ mod tests {
     };
 
     use crate::{Root, TextView};
+    use std::sync::Arc;
+
+    use super::{Block, ImageFn, with_images};
 
     thread_local! {
         /// How many paragraphs have been painted.
@@ -3681,5 +3820,110 @@ mod tests {
             opens(gpui::point(px(10.), clip.bottom() + px(60.)), cx),
             Vec::<String>::new()
         );
+    }
+
+    /// A picture `w` by `h` pixels, for the images tests.
+    fn picture(w: u32, h: u32) -> Arc<gpui::RenderImage> {
+        let frame = image::Frame::new(image::RgbaImage::new(w, h));
+        Arc::new(gpui::RenderImage::new(vec![frame]))
+    }
+
+    #[test]
+    fn an_images_address_is_kept_with_its_description() {
+        let blocks = super::super::markdown::parse("See ![the logo](img/logo.png) here.");
+        let [Block::Paragraph(p)] = blocks.as_slice() else {
+            panic!("{blocks:?}")
+        };
+        let (r, m) = p
+            .spans
+            .iter()
+            .find(|(_, m)| m.image.is_some())
+            .expect("the image");
+        assert_eq!(&p.text[r.clone()], "the logo");
+        assert_eq!(m.image.as_deref(), Some("img/logo.png"));
+        assert!(m.muted);
+    }
+
+    #[test]
+    fn a_picture_the_host_has_takes_its_images_place_and_fits_the_width() {
+        let blocks = super::super::markdown::parse("![wide](wide.png) and ![gone](gone.png)");
+        let [Block::Paragraph(p)] = blocks.as_slice() else {
+            panic!("{blocks:?}")
+        };
+        let f: ImageFn = Arc::new(|src: &str| (src == "wide.png").then(|| picture(800, 400)));
+        let (out, images) = with_images(std::borrow::Cow::Borrowed(p), &f, px(400.));
+        assert_eq!(images.len(), 1);
+        assert_eq!(out.boxes.len(), 1);
+        let (at, b) = out.boxes[0];
+        assert_eq!(at, 0);
+        assert_eq!(
+            (b.width, b.height),
+            (px(400.), px(200.)),
+            "scaled to the width, its shape kept"
+        );
+        assert!(
+            out.text.contains("gone"),
+            "one the host hasn't stays its description"
+        );
+        // Narrower than the width: its own size.
+        let f: ImageFn = Arc::new(|_: &str| Some(picture(40, 20)));
+        let (out, _) = with_images(std::borrow::Cow::Borrowed(p), &f, px(400.));
+        assert_eq!(out.boxes.len(), 2);
+        assert_eq!(
+            (out.boxes[1].1.width, out.boxes[1].1.height),
+            (px(40.), px(20.))
+        );
+    }
+
+    struct Pictured {
+        version: u64,
+        have: bool,
+    }
+
+    impl gpui::Render for Pictured {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let have = self.have;
+            div().w(px(300.)).child(
+                div().debug_selector(|| "pictured".into()).child(
+                    TextView::markdown("pictured", "Above\n\n![chart](chart.png)\n\nBelow")
+                        .images(self.version, move |src| {
+                            (have && src == "chart.png").then(|| picture(100, 120))
+                        }),
+                ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_picture_that_arrives_later_is_laid_out_once_the_version_moves(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let made = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let m = made.clone();
+        let (_, vcx) = cx.add_window_view(move |window, cx| {
+            let v = cx.new(|_| Pictured {
+                version: 0,
+                have: false,
+            });
+            *m.borrow_mut() = Some(v.clone());
+            Root::new(v, window, cx)
+        });
+        vcx.run_until_parked();
+        let v = made.borrow().clone().unwrap();
+        let height = |vcx: &mut gpui::VisualTestContext| {
+            vcx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            vcx.debug_bounds("pictured").expect("drawn").size.height
+        };
+        let before = height(vcx);
+        v.update(vcx, |p, cx| {
+            p.have = true;
+            p.version = 1;
+            cx.notify();
+        });
+        let after = height(vcx);
+        // The description's line gives way to the 120-pixel picture.
+        assert!(after >= before + px(90.), "{before:?} then {after:?}");
     }
 }
