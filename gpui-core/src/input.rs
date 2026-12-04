@@ -1383,8 +1383,10 @@ impl InputState {
                 .collect();
             text.push_str(&indent);
             let before = self.text[start..at].trim_end();
+            // A colon opens a block only in Python: in YAML it ends a key, often a list's.
+            let python = self.highlighter.as_ref().is_some_and(|(_, l)| l == "python");
             let opens = before.ends_with(['{', '[', '('])
-                || (before.ends_with(':') && !before.ends_with("::"));
+                || (python && before.ends_with(':') && !before.ends_with("::"));
             if opens {
                 text.push_str(&self.indent);
                 let next = self.text[self.selected.end..].chars().next();
@@ -3660,8 +3662,9 @@ mod code_tests {
         vcx.dispatch_action(super::Enter);
         assert_eq!(value(&code, vcx), "    if x {\n      \n    }");
         assert_eq!(code.read_with(vcx, |c, _| c.cursor_position()), (1, 6));
-        // After a colon, one more; after a plain line, the same.
-        let (code, vcx) = editor(cx, "def f():", |s| s);
+        // After a colon in Python, one more; after a plain line, the same.
+        let plain: crate::text::HighlightFn = std::sync::Arc::new(|_: &str, _: &str| Vec::new());
+        let (code, vcx) = editor(cx, "def f():", move |s| s.highlight(plain, "python"));
         code.update(vcx, |c, cx| c.select(8..8, cx));
         code.update(vcx, |c, _| c.set_indent("    ".into()));
         vcx.dispatch_action(super::Enter);
@@ -3671,6 +3674,11 @@ mod code_tests {
         // Tab puts in the host's unit.
         vcx.dispatch_action(super::Indent);
         assert_eq!(value(&code, vcx), "def f():\n    x\n        ");
+        // In YAML a colon ends a key: no more than the line had.
+        let (code, vcx) = editor(cx, "rules:", |s| s);
+        code.update(vcx, |c, cx| c.select(6..6, cx));
+        vcx.dispatch_action(super::Enter);
+        assert_eq!(value(&code, vcx), "rules:\n");
     }
 
     #[gpui::test]
