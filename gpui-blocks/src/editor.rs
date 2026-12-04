@@ -36,7 +36,7 @@ const CONTEXT: &str = "BlocksEditor";
 /// The key contexts while the slash menu is open; the menu's keys outrank the editor's then.
 const CONTEXT_WITH_MENU: &str = "BlocksEditor BlocksSlashMenu";
 
-/// The text column's width.
+/// The text column's width, by default ([`Options::column_width`]).
 const COLUMN: f32 = 720.;
 /// Room each side of the column, the left one holding the side menu ([`Options::gutter`]).
 const GUTTER: f32 = 64.;
@@ -253,6 +253,7 @@ pub struct Options {
     gutter: Pixels,
     top: Pixels,
     compact_below: Pixels,
+    column_width: Option<Pixels>,
 }
 
 impl Default for Options {
@@ -278,6 +279,7 @@ impl Default for Options {
             gutter: px(GUTTER),
             top: px(TOP),
             compact_below: px(COMPACT_BELOW),
+            column_width: Some(px(COLUMN)),
         }
     }
 }
@@ -309,6 +311,7 @@ impl std::fmt::Debug for Options {
             .field("gutter", &self.gutter)
             .field("top", &self.top)
             .field("compact_below", &self.compact_below)
+            .field("column_width", &self.column_width)
             .finish()
     }
 }
@@ -477,6 +480,16 @@ impl Options {
         self.compact_below = width;
         self
     }
+
+    /// The widest the text column gets: `Some(px(720.))` by default, the column centred in a
+    /// wider editor. `None` has no limit: the text fills the editor's width less the two
+    /// gutters, for a host that sizes the column itself (its own reading width, a full-width
+    /// page). A narrower editor narrows the column either way, and the compact layout is the
+    /// same. [`Editor::set_column_width`] changes it later.
+    pub fn column_width(mut self, width: Option<Pixels>) -> Self {
+        self.column_width = width;
+        self
+    }
 }
 
 /// What the view tells its owner.
@@ -631,10 +644,12 @@ pub struct Editor {
     pub(crate) code_menu: Option<BlockId>,
     pub(crate) scroll: ScrollHandle,
     pub(crate) menu_scroll: ScrollHandle,
-    /// [`Options::gutter`], [`Options::top`] and [`Options::compact_below`].
+    /// [`Options::gutter`], [`Options::top`], [`Options::compact_below`] and
+    /// [`Options::column_width`].
     gutter: Pixels,
     top: Pixels,
     compact_below: Pixels,
+    column_width: Option<Pixels>,
     items: Vec<SlashItem>,
     image_link: Option<ImageLink>,
     /// The document's front matter, kept aside (see [`split_front_matter`]).
@@ -852,6 +867,7 @@ impl Editor {
             gutter: options.gutter,
             top: options.top,
             compact_below: options.compact_below,
+            column_width: options.column_width,
             items: options.items,
             image_link: options.image_link,
             front_matter,
@@ -1271,6 +1287,17 @@ impl Editor {
         self.mention = None;
         self.hovered = None;
         cx.notify();
+    }
+
+    /// The widest the text column gets, as [`Options::column_width`]: `None` for the editor's
+    /// width less the two gutters (a full-width page).
+    pub fn set_column_width(&mut self, width: Option<Pixels>, cx: &mut Context<Self>) {
+        if self.column_width != width {
+            self.column_width = width;
+            // The side menu was placed for the old column.
+            self.hovered = None;
+            cx.notify();
+        }
     }
 
     /// Inserts a sub-page block for the document `id` at the caret (see [`crate::docs`]): on an
@@ -3204,7 +3231,10 @@ impl Render for Editor {
             .track_scroll(&self.scroll)
             .child(
                 div()
-                    .w(px(COLUMN) + gutter * 2.)
+                    .map(|column| match self.column_width {
+                        Some(width) => column.w(width + gutter * 2.),
+                        None => column.w_full(),
+                    })
                     .max_w_full()
                     .mx_auto()
                     .min_h_full()
@@ -4500,6 +4530,52 @@ mod tests {
         });
         assert!(!editor.update_in(cx, |e, window, _| e.compact(window)));
         assert_eq!(block.left() - view.left(), gpui::px(24.));
+    }
+
+    /// `column_width(None)`: the text fills the editor less the two gutters, and the side menu
+    /// still shows beside it. Set back to a width, the column is that wide and centred.
+    #[gpui::test]
+    fn a_host_can_let_the_text_column_fill_the_editor(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_core::init(cx);
+            crate::init(cx);
+        });
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            let options = Options::default().column_width(None);
+            Editor::with_options("first\n\nsecond", options, window, cx)
+        });
+        cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(800.)));
+        let bounds = |editor: &Entity<Editor>, cx: &mut VisualTestContext| {
+            draw(cx);
+            draw(cx);
+            editor.update(cx, |e, cx| {
+                let id = e.document(cx).blocks[0].id.clone();
+                (e.scroll.bounds(), e.block_bounds(&id, cx).unwrap())
+            })
+        };
+        let (view, block) = bounds(&editor, cx);
+        assert_eq!(view.size.width, gpui::px(1400.));
+        assert_eq!(block.left() - view.left(), gpui::px(64.));
+        assert_eq!(block.size.width, gpui::px(1400. - 128.));
+        cx.simulate_mouse_move(block.center(), None, gpui::Modifiers::none());
+        draw(cx);
+        assert!(
+            editor.read_with(cx, |e, _| e.hovered.is_some()),
+            "side menu"
+        );
+
+        editor.update(cx, |e, cx| e.set_column_width(Some(gpui::px(720.)), cx));
+        let (view, block) = bounds(&editor, cx);
+        assert_eq!(block.size.width, gpui::px(720.));
+        assert_eq!(
+            block.left() - view.left(),
+            (gpui::px(1400.) - block.size.width) / 2.
+        );
+        // A narrower editor narrows the column.
+        cx.simulate_resize(gpui::size(gpui::px(700.), gpui::px(800.)));
+        let (view, block) = bounds(&editor, cx);
+        assert_eq!(block.left() - view.left(), gpui::px(64.));
+        assert_eq!(block.size.width, gpui::px(700. - 128.));
     }
 
     /// Stepping to a match out of view brings it to the middle of the page, as a browser's
