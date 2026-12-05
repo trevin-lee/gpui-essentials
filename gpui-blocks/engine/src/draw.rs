@@ -14,8 +14,9 @@ use gpui::StyledImage as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId, Hsla,
-    ImageSource, InspectorElementId, IntoElement, LayoutId, ParentElement as _, Pixels, Point,
-    Size, Style, Styled as _, Window, div, point, px, relative, size,
+    ImageSource, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId,
+    ParentElement as _, Pixels, Point, Size, StatefulInteractiveElement as _, Style, Styled as _,
+    Window, div, point, px, relative, size,
 };
 use gpui_core::text::paragraph::{
     Affinity, CodeStyle, InlineBox, Marks, Paragraph, ParagraphLayout, ParagraphStyle,
@@ -72,6 +73,9 @@ impl OwnLeaf {
 
 /// The leaves the engine drew this frame, by block key.
 pub(crate) type OwnLeaves = Rc<RefCell<HashMap<u64, OwnLeaf>>>;
+
+/// Each table's sideways scroll, by the table's key (see `table_element`).
+pub(crate) type TableScrolls = Rc<RefCell<HashMap<u64, gpui::ScrollHandle>>>;
 
 /// A piece of a leaf before its boxes are measured.
 enum Run {
@@ -630,6 +634,9 @@ pub(crate) struct DrawCx<'a> {
     /// The width the page's blocks were last laid out in (`None` before the first frame): a
     /// columns block decides from it whether its columns fit side by side.
     pub(crate) width: Option<Pixels>,
+    /// Where tables keep their sideways scroll. `None` for a copy that's only shown (a dragged
+    /// block's): its tables show from their start and report no scroll.
+    pub(crate) tables: Option<&'a TableScrolls>,
 }
 
 /// How code blocks look: GPUI Kit's code block, in the editor's theme.
@@ -698,6 +705,8 @@ struct ItemTree {
 }
 
 pub(crate) struct TableTree {
+    /// The table's own key.
+    key: u64,
     aligns: Vec<ColumnAlign>,
     /// Each row's cells, the header first: a cell's key and its text.
     rows: Vec<Vec<(u64, InlineText)>>,
@@ -731,6 +740,7 @@ pub(crate) fn tree(
             },
             (K::List { .. }, _) => Tree::List(list_tree(doc, block, None, code)?),
             (K::Table { aligns }, _) => Tree::Table(TableTree {
+                key: block.as_u64(),
                 aligns: aligns.clone(),
                 rows: doc
                     .children(block)
@@ -1338,11 +1348,38 @@ fn item_row(
 /// between rows and round the table.
 pub(crate) const CELL_PAD_REMS: f32 = 0.5;
 const RULE: f32 = 1.;
+/// The narrowest a table column gets, in rems, padding included: a table whose columns' minimums
+/// add up to more than the page's text column scrolls sideways instead of squeezing them.
+pub(crate) const TABLE_COLUMN_MIN_REMS: f32 = 7.5;
+/// The bounds of a column's weight (the characters in its longest cell): a column of one-letter
+/// cells still gets a readable share, and a very long cell doesn't take all the room.
+const COLUMN_WEIGHT_FLOOR: usize = 6;
+const COLUMN_WEIGHT_CAP: usize = 40;
+
+/// Each of a table's `cols` columns' share of its width: the characters in its longest cell,
+/// the header included, between the floor and the cap.
+fn column_weights(rows: &[Vec<(u64, InlineText)>], cols: usize) -> Vec<f32> {
+    (0..cols)
+        .map(|c| {
+            let longest = rows
+                .iter()
+                .filter_map(|row| row.get(c))
+                .map(|(_, inline)| inline.text().chars().count())
+                .max()
+                .unwrap_or(0);
+            longest.clamp(COLUMN_WEIGHT_FLOOR, COLUMN_WEIGHT_CAP) as f32
+        })
+        .collect()
+}
 
 /// A table as gpui-core's TextView draws one, the web's look, so tables look alike in every app:
-/// columns of equal width, cells padded half a rem, the header row in semibold, a line between
-/// rows and a rounded border round the table, no fill. Each column's text is laid out to its
-/// alignment. `frame.rs`' `layout_tables` reads the cells' boxes back from their text.
+/// as wide as the text column, its columns sharing that width by how much text they hold (see
+/// `column_weights`), none narrower than `TABLE_COLUMN_MIN_REMS`; cells padded half a rem, the
+/// header row in semibold, a line between rows and a rounded border round the table, no fill.
+/// Each column's text is laid out to its alignment. When the columns' minimums don't fit, the
+/// table scrolls sideways inside its own box (its handle in `DrawCx::tables`); one that fits
+/// doesn't. `frame.rs`' `layout_tables` reads the cells' boxes back from their text, and the
+/// box the table shows in from its scroll handle.
 fn table_element(
     table: &TableTree,
     color: Option<Hsla>,
@@ -1352,6 +1389,8 @@ fn table_element(
 ) -> AnyElement {
     let cols = table.rows.iter().map(Vec::len).max().unwrap_or(0).max(1);
     let pad = window.rem_size() * CELL_PAD_REMS;
+    let min_column = window.rem_size() * TABLE_COLUMN_MIN_REMS;
+    let weights = column_weights(&table.rows, cols);
     let mut base = paragraph_style(d.base, d.body_size, d.body_line, d.colors);
     if let Some(color) = color {
         base.color = color;
@@ -1378,10 +1417,14 @@ fn table_element(
                         let bands = d.bands.get(key).cloned().unwrap_or_default();
                         TextLeaf::new(*key, inline, style, bands, &d.leaves, window, app)
                     });
-                    // A short row keeps its missing cells' places.
+                    // Every row's cells grow from nothing by the same weights, down to the same
+                    // minimum, so the columns line up. A short row keeps its missing cells'
+                    // places.
                     div()
-                        .flex_1()
-                        .min_w_0()
+                        .flex_grow(weights[c])
+                        .flex_shrink_0()
+                        .flex_basis(px(0.))
+                        .min_w(min_column)
                         .p(pad)
                         .children(leaf)
                         .into_any_element()
@@ -1397,14 +1440,42 @@ fn table_element(
                 .into_any_element()
         })
         .collect();
-    div()
+    let grid = div()
         .w_full()
+        .min_w(min_column * cols as f32 + px(2. * RULE))
         .overflow_hidden()
         .border(px(RULE))
         .border_color(border)
         .rounded(d.radius)
-        .children(rows)
-        .into_any_element()
+        .children(rows);
+    let scroller = div()
+        .id(ElementId::NamedInteger(
+            "gpui-blocks-table".into(),
+            table.key,
+        ))
+        .w_full()
+        .overflow_x_scroll()
+        // A wheel turned up or down scrolls the page, not the table.
+        .restrict_scroll_to_axis();
+    match d.tables {
+        Some(tables) => {
+            let handle = tables.borrow_mut().entry(table.key).or_default().clone();
+            let wheel = handle.clone();
+            scroller
+                .track_scroll(&handle)
+                // A sideways swipe over a table that scrolls is the table's alone: the page
+                // round it would take it for a vertical one.
+                .on_scroll(move |event, window, cx| {
+                    let delta = event.delta.pixel_delta(window.line_height());
+                    if delta.x.abs() > delta.y.abs() && wheel.max_offset().x > px(0.) {
+                        cx.stop_propagation();
+                    }
+                })
+                .child(grid)
+                .into_any_element()
+        }
+        None => scroller.child(grid).into_any_element(),
+    }
 }
 
 /// A code block as GPUI Kit draws one: monospaced on the code background, in a border, with its

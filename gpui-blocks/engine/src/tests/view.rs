@@ -3858,7 +3858,7 @@ fn d20_grips_show_on_hover_and_a_click_opens_the_menu(cx: &mut TestAppContext) {
 
 // ---- D20 QA: aligned cells and grip geometry ---------------------------------
 
-const ALIGNED: &str = "| Left | Centre | Right | None |\n| :--- | :---: | ---: | --- |\n| a | centred text | 42 | plain |\n| a longer left cell whose text should wrap onto a second line in the column | x | 1234567 | y |";
+const ALIGNED: &str = "| Left | Centre | Right | None |\n| :--- | :---: | ---: | --- |\n| a | centred | 42 | plain |\n| a longer left cell whose text should wrap onto a second line in the column | x | 1234567 | y |";
 
 /// Leaf `ix`: its text bounds, unshifted text width, and caret x at 0 / end.
 fn cell_carets(
@@ -3880,7 +3880,7 @@ fn cell_carets(
 #[gpui::test]
 fn d20_caret_x_follows_cell_alignment(cx: &mut TestAppContext) {
     let (editor, cx) = open(cx, ALIGNED);
-    // Row 1: a (Left), "centred text" (Centre), 42 (Right), plain (None).
+    // Row 1: a (Left), "centred" (Centre), 42 (Right), plain (None).
     let (b, x0, x1) = cell_carets(&editor, cx, 4);
     assert_eq!(x0, b.left(), "left");
     let (b, x0, x1c) = cell_carets(&editor, cx, 5);
@@ -3961,6 +3961,11 @@ fn assert_grips_match_cells(editor: &Entity<BlockEditorState>, cx: &VisualTestCo
         drop(f);
         for (r, (t, bt)) in g.rows.iter().enumerate() {
             for (c, (l, rt)) in g.cols.iter().enumerate() {
+                // In a table scrolled sideways, only what shows of each column.
+                let (l, rt) = (&(*l).max(g.bounds.left()), &(*rt).min(g.bounds.right()));
+                if rt <= l {
+                    continue;
+                }
                 for fx in [0.1f32, 0.5, 0.9] {
                     let at = gpui::point(*l + (*rt - *l) * fx, (*t + *bt) / 2.);
                     let grips = e.table_grips_at(at);
@@ -4070,6 +4075,160 @@ fn d20_grips_follow_resize_and_scroll(cx: &mut TestAppContext) {
     draw(cx);
     draw(cx);
     assert_grips_match_cells(&editor, cx, "narrower window");
+}
+
+/// The first table's sideways scroll handle, from the last frame.
+fn table_scroll(editor: &Entity<BlockEditorState>, cx: &VisualTestContext) -> gpui::ScrollHandle {
+    editor.read_with(cx, |e, _| {
+        let table = e.frame.borrow().grids[0].table;
+        e.table_scrolls.borrow()[&table.as_u64()].clone()
+    })
+}
+
+#[gpui::test]
+fn table_columns_share_the_text_column_by_their_text(cx: &mut TestAppContext) {
+    let (editor, cx) = open(
+        cx,
+        "| Name | Description | Qty |\n| --- | --- | --- |\n\
+         | a | a long description that would wrap into a tall stack of lines if squeezed | 1 |\n\
+         | b | short | 22 |",
+    );
+    let (g, content) = editor.read_with(cx, |e, _| {
+        let f = e.frame.borrow();
+        (f.grids[0].clone(), f.content.unwrap())
+    });
+    let width = |c: usize| g.cols[c].1 - g.cols[c].0;
+    // The table fills the text column.
+    assert!(
+        (g.bounds.left() - content.left()).abs() < px(1.)
+            && (g.bounds.right() - content.right()).abs() < px(1.),
+        "{:?} in {content:?}",
+        g.bounds
+    );
+    // The long column takes the room the short ones don't need; those two are alike.
+    assert!(
+        width(1) > width(0) * 2. && width(1) > width(2) * 2.,
+        "{:?}",
+        g.cols
+    );
+    assert!((width(0) - width(2)).abs() < px(1.), "{:?}", g.cols);
+    // None is narrower than the minimum.
+    let min = editor.read_with(cx, |e, _| {
+        e.frame.borrow().rem_size * crate::draw::TABLE_COLUMN_MIN_REMS
+    });
+    assert!(width(0) >= min - px(1.), "{:?} {min:?}", g.cols);
+    // It fits, so it doesn't scroll, even when asked to.
+    let scroll = table_scroll(&editor, cx);
+    assert_eq!(scroll.max_offset().x, px(0.));
+    let cell = editor.read_with(cx, |e, _| e.frame.borrow().leaves[4].bounds());
+    cx.simulate_event(gpui::ScrollEvent {
+        position: cell.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(-80.), px(0.))),
+        ..Default::default()
+    });
+    draw(cx);
+    assert_eq!(scroll.offset().x, px(0.));
+    let after = editor.read_with(cx, |e, _| e.frame.borrow().leaves[4].bounds());
+    assert_eq!(after, cell);
+}
+
+#[gpui::test]
+fn a_table_wider_than_the_page_scrolls_and_clicks_land_in_the_cell_shown(cx: &mut TestAppContext) {
+    // Eight columns at their minimum are wider than the 600 px page.
+    let (editor, cx) = open(
+        cx,
+        "| a | b | c | d | e | f | g | h |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n\
+         | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |",
+    );
+    let scroll = table_scroll(&editor, cx);
+    assert!(
+        scroll.max_offset().x > px(100.),
+        "{:?}",
+        scroll.max_offset()
+    );
+    let (g, content) = editor.read_with(cx, |e, _| {
+        let f = e.frame.borrow();
+        (f.grids[0].clone(), f.content.unwrap())
+    });
+    // It shows in the text column, and is laid out past it.
+    assert!(g.bounds.right() <= content.right() + px(1.), "{g:?}");
+    assert!(g.cols[7].1 > content.right(), "{g:?}");
+    assert_grips_match_cells(&editor, cx, "wider than the page");
+    // Cell "8" (leaf 15) is out of view: no click finds it, the caret there wouldn't show.
+    let hidden = editor.read_with(cx, |e, _| {
+        let f = e.frame.borrow();
+        let leaf = &f.leaves[15];
+        (leaf.bounds(), leaf.caret_shows(0))
+    });
+    assert!(
+        hidden.0.left() > g.bounds.right() && !hidden.1,
+        "{hidden:?}"
+    );
+
+    // A sideways swipe over the table scrolls it; a wheel turned down doesn't.
+    let over = g.bounds.center();
+    cx.simulate_event(gpui::ScrollEvent {
+        position: over,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-40.))),
+        ..Default::default()
+    });
+    draw(cx);
+    assert_eq!(scroll.offset().x, px(0.));
+    cx.simulate_event(gpui::ScrollEvent {
+        position: over,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(-10000.), px(0.))),
+        ..Default::default()
+    });
+    draw(cx);
+    draw(cx);
+    assert_eq!(scroll.offset().x, -scroll.max_offset().x);
+    assert_grips_match_cells(&editor, cx, "scrolled to its end");
+
+    // Cell "8" shows now: clicking it puts the caret in it.
+    let id8 = editor.read_with(cx, |e, _| e.frame.borrow().leaves[15].info.block);
+    let (b8, shows) = editor.read_with(cx, |e, _| {
+        let f = e.frame.borrow();
+        (f.leaves[15].bounds(), f.leaves[15].caret_shows(1))
+    });
+    assert!(shows && b8.right() <= content.right(), "{b8:?}");
+    let at = gpui::point(b8.right() - px(1.), b8.center().y);
+    cx.simulate_click(at, Modifiers::none());
+    draw(cx);
+    assert_eq!(
+        editor.read_with(cx, |e, _| e.model().caret()),
+        Some(BlockPosition::new(id8, 1))
+    );
+    // Its column's grip is over it, inside the table.
+    let grips = editor.read_with(cx, |e, _| e.table_grips_at(at));
+    assert_eq!(grips[0].1, crate::TableLine::Column(7));
+    assert!(grips[0].2.right() <= g.bounds.right(), "{grips:?}");
+    // Cell "a" is scrolled away now; the row grip and the corner handle stay at the left of
+    // what shows.
+    let g = editor.read_with(cx, |e, _| e.frame.borrow().grids[0].clone());
+    assert!(g.cols[0].1 < g.bounds.left(), "{g:?}");
+    assert!(grips[1].2.right() <= g.bounds.left() && grips[1].2.left() > content.left() - px(20.));
+    // A click at the table's left edge lands in what shows there, not in the hidden "1".
+    let row1 = g.rows[1];
+    cx.simulate_click(
+        gpui::point(g.bounds.left() + px(2.), (row1.0 + row1.1) / 2.),
+        Modifiers::none(),
+    );
+    draw(cx);
+    let caret = editor.read_with(cx, |e, _| e.model().caret()).unwrap();
+    let ix = editor.read_with(cx, |e, _| e.frame.borrow().index[&caret.block]);
+    assert!(ix > 8 && ix < 15, "a cell of row 1 that shows, not {ix}");
+
+    // The caret moved by the keyboard into a cell out of view scrolls the table to it.
+    for _ in 8..ix {
+        keys(cx, "shift-tab");
+    }
+    draw(cx);
+    let one = editor.read_with(cx, |e, _| e.frame.borrow().leaves[8].info.block);
+    let caret = editor.read_with(cx, |e, _| e.model().caret()).unwrap();
+    assert_eq!(caret.block, one);
+    assert_eq!(scroll.offset().x, px(0.));
+    let shows = editor.read_with(cx, |e, _| e.frame.borrow().leaves[8].caret_shows(0));
+    assert!(shows);
 }
 
 #[gpui::test]

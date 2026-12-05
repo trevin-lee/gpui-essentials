@@ -513,6 +513,9 @@ pub struct BlockEditorState {
     pub(crate) scroll_handle: Option<gpui::ScrollHandle>,
     /// The caret moved and should be scrolled into view after layout.
     pub(crate) reveal: std::cell::Cell<bool>,
+    /// Each drawn table's sideways scroll, by the table's key: a table whose columns' minimum
+    /// widths add up to more than the page's text column scrolls inside its own box.
+    pub(crate) table_scrolls: super::draw::TableScrolls,
     /// Finding on the page: the query, its matches, and the one shown (see [`Self::find`]).
     find: Option<Find>,
     /// Text the host tints (see [`Self::set_tints`]).
@@ -606,6 +609,7 @@ impl BlockEditorState {
             a11y_label: "Editor".into(),
             scroll_handle: Some(gpui::ScrollHandle::new()),
             reveal: Default::default(),
+            table_scrolls: Rc::default(),
             find: None,
             tints: Vec::new(),
             marked: None,
@@ -1003,9 +1007,13 @@ impl BlockEditorState {
         let name = command_name(&command);
         self.end_composition();
         let revision = self.model.revision();
+        let selection = self.model.selection().clone();
         let changed = self.model.run(command)?;
         if self.model.revision() != revision {
             self.after_edit(EditOrigin::Command(name), cx);
+        } else if self.model.selection() != &selection {
+            // Moved only (Tab to the next table cell): the caret is shown where it went.
+            self.selection_changed(cx);
         } else {
             // Stored-mark toggles change no text but show in the toolbar.
             cx.notify();
@@ -2526,7 +2534,7 @@ impl BlockEditorState {
             let Some(ix) = children.iter().position(|c| *c == top) else {
                 continue;
             };
-            let b = leaf.bounds();
+            let b = leaf.visible_bounds();
             match out.iter_mut().find(|(_, id, _)| *id == top) {
                 Some(entry) => entry.2 = entry.2.union(&b),
                 None => out.push((ix, top, b)),
@@ -2577,7 +2585,7 @@ impl BlockEditorState {
                 continue;
             };
             if let Some((_, bounds)) = out.iter_mut().find(|(id, _)| id == column) {
-                let b = leaf.bounds();
+                let b = leaf.visible_bounds();
                 *bounds = Some(bounds.map_or(b, |a| a.union(&b)));
             }
         }
@@ -2718,7 +2726,11 @@ impl BlockEditorState {
     /// without text (a picture, a divider, a widget), it isn't.
     pub(crate) fn on_text(&self, at: Point<Pixels>) -> bool {
         let frame = self.frame.borrow();
-        let Some(leaf) = frame.leaves.iter().find(|l| l.bounds().contains(&at)) else {
+        let Some(leaf) = frame
+            .leaves
+            .iter()
+            .find(|l| l.visible_bounds().contains(&at))
+        else {
             return false;
         };
         let pos = BlockPosition::new(leaf.info.block, leaf.offset_at(at));
