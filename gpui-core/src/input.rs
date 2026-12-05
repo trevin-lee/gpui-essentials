@@ -1384,7 +1384,10 @@ impl InputState {
             text.push_str(&indent);
             let before = self.text[start..at].trim_end();
             // A colon opens a block only in Python: in YAML it ends a key, often a list's.
-            let python = self.highlighter.as_ref().is_some_and(|(_, l)| l == "python");
+            let python = self
+                .highlighter
+                .as_ref()
+                .is_some_and(|(_, l)| l == "python");
             let opens = before.ends_with(['{', '[', '('])
                 || (python && before.ends_with(':') && !before.ends_with("::"));
             if opens {
