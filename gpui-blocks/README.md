@@ -134,7 +134,7 @@ cargo run --release --example editor -- notes.md   # a file of yours, saved as y
 ## Putting it in an app
 
 - **Layout:** `Editor` fills the view it's in and scrolls itself. The text sits in a 720 px
-  column, with room on its left for the side menu.
+  column (or one as wide as the editor), with room on its left for the side menu.
 - **Look:** it draws with gpui-core's `Theme` (`gpui_core::Theme::set`) and paints no
   background, so put it in a view that does (`.bg(gpui_core::Theme::global(cx).background)`). The pictures here use the example's dark theme
   (`apply_theme` in `examples/editor.rs`).
@@ -174,8 +174,10 @@ cargo run --release --example editor -- notes.md   # a file of yours, saved as y
   It gets the block's lasting id and returns the link to copy, such as your document's address
   with `#id` after it. Opening one is up to you: open the document and call
   `reveal_block(id)`.
-- **Layout:** the text column is 720 wide, with 64 each side (`Options::gutter`; the left one
-  holds the side menu) and 72 above (`Options::top`). Narrower than 600 (`Options::compact_below`;
+- **Layout:** the text column is 720 wide at most (`Options::column_width`; `None` lets it fill
+  the editor, for an app that sizes the column itself, and `Editor::set_column_width` changes it
+  later), with 64 each side (`Options::gutter`; the left one holds the side menu) and 72 above
+  (`Options::top`). Narrower than 600 (`Options::compact_below`;
   `px(0.)` turns it off), the editor lays itself out for a phone: 24 each side and 16 above, and
   no side menu. By touch the side menu never shows; the long press's edit menu is there instead,
   and its Block… opens the block menu (Turn into, Move, Duplicate, Delete) in a sheet.
