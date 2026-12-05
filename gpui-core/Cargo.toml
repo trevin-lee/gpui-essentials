@@ -92,6 +92,8 @@ gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit"] }
 # Reads design/tokens.json, the design tokens the theme is checked against.
 serde_json = "1"
+# Pictures made in memory for TextView's images (GPUI's version).
+image = { version = "0.25", default-features = false }
 
 # The overflow test lays text out with Core Text, as on screen, and reads the drawn scene.
 [target.'cfg(target_os = "macos")'.dev-dependencies]

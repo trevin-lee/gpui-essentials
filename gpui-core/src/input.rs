@@ -16,7 +16,7 @@ use gpui::{
     InspectorElementId, InteractiveElement as _, IntoElement, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
     Refineable as _, RenderOnce, Role, ScrollEvent, ShapedLine, SharedString,
-    StatefulInteractiveElement as _, Style, StyleRefinement, Styled, Subscription, TextAlign,
+    StatefulInteractiveElement as _, Style, StyleRefinement, Styled, Subscription, Task, TextAlign,
     TextInputAction, TextInputConfiguration, TextRun, UTF16Selection, UnderlineStyle, Window,
     WrappedLine, actions, div, fill, point, prelude::FluentBuilder as _, px, relative, rems, size,
 };
@@ -77,24 +77,66 @@ actions!(
         FindPrevious,
         /// Escape in the find bar: closes it, and the keyboard goes back to the text.
         FindClose,
+        /// ⌥⌘F in a code editor: the find bar with its replace row.
+        FindReplace,
+        /// ⌥⌘Enter in the find bar: every match replaced, as one step to undo.
+        ReplaceAll,
+        /// ⌃G in a code editor: the go-to-line bar (`12`, or `12:5` for a column too).
+        GoToLine,
+        /// ⌘/ in a code editor: every selected line commented, or uncommented when all are.
+        ToggleComment,
+        /// ⌥Z in a code editor: long lines wrap at the editor's width, or scroll sideways.
+        ToggleSoftWrap,
     ]
 );
 
+mod code;
+
 /// The find bar's context.
 const FIND_CONTEXT: &str = "GpuiCoreFind";
+/// The go-to-line bar's context.
+const GOTO_CONTEXT: &str = "GpuiCoreGoTo";
 
 /// The most matches a find marks.
 const MAX_MATCHES: usize = 10_000;
 
-/// A code editor's find bar: its field, and the matches for what's typed in it.
+/// A code editor's find bar: its field, its replace row's, and the matches for what's typed
+/// in the first.
 struct Find {
     query: Entity<InputState>,
+    replace: Entity<InputState>,
     open: bool,
+    /// The replace row shows (⌥⌘F).
+    replacing: bool,
     matches: Vec<Range<usize>>,
-    /// The text and the query the matches were found for.
-    for_text: String,
+    /// The text's version and the query the matches were found for.
+    for_version: u64,
     for_query: String,
+    _events: [Subscription; 2],
+}
+
+/// The find bar as it's drawn: its field, the current match's place and how many, and its
+/// replace row's field while that shows.
+type FindBar = (
+    Entity<InputState>,
+    Option<usize>,
+    usize,
+    Option<Entity<InputState>>,
+);
+
+/// A code editor's go-to-line bar, while it's open.
+struct GoTo {
+    field: Entity<InputState>,
     _events: Subscription,
+}
+
+/// A text edit, for the colours to follow until they're worked out again: `old` bytes at
+/// `start` became `new` bytes.
+#[derive(Clone, Copy, Debug)]
+struct Edit {
+    start: usize,
+    old: usize,
+    new: usize,
 }
 
 const CONTEXT: &str = "GpuiCoreInput";
@@ -102,7 +144,8 @@ const CONTEXT: &str = "GpuiCoreInput";
 const CODE_CONTEXT: &str = "GpuiCoreInput code";
 const IN_CODE: &str = "GpuiCoreInput && code";
 
-/// What Tab puts in a code editor, and Shift-Tab takes out.
+/// What Tab puts in a code editor, and Shift-Tab takes out, unless the host says otherwise
+/// ([`InputState::set_indent`]).
 const INDENT: &str = "  ";
 
 /// Asks for the on-screen keyboard, on every press in a field whether it has the focus or not.
@@ -210,7 +253,22 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new(cmd!("f"), FindOpen, code),
         KeyBinding::new(cmd!("g"), FindNext, code),
         KeyBinding::new(cmd!("shift-g"), FindPrevious, code),
+        KeyBinding::new(cmd!("alt-f"), FindReplace, code),
+        // ⌃G on Apple's; elsewhere Ctrl-G is the next match, as above.
+        KeyBinding::new(
+            if cfg!(any(target_os = "macos", target_os = "ios")) {
+                "ctrl-g"
+            } else {
+                "ctrl-alt-g"
+            },
+            GoToLine,
+            code,
+        ),
+        KeyBinding::new(cmd!("/"), ToggleComment, code),
+        KeyBinding::new("alt-z", ToggleSoftWrap, code),
         KeyBinding::new("escape", FindClose, Some(FIND_CONTEXT)),
+        KeyBinding::new(cmd!("alt-enter"), ReplaceAll, Some(FIND_CONTEXT)),
+        KeyBinding::new("escape", FindClose, Some(GOTO_CONTEXT)),
     ]);
 }
 
@@ -269,15 +327,40 @@ pub struct InputState {
     multiline: bool,
     /// A code editor: lines that don't wrap, in the monospace font, Tab indenting.
     code: bool,
-    /// The line marked wrong (from 0), its message, and the text it was marked for: shown while
-    /// the text is that.
-    error: Option<(usize, SharedString, String)>,
+    /// Counts the text's changes: what's worked out from the text (the line index, the
+    /// matches, the colours) says which text it's for by this.
+    version: u64,
+    /// Nothing typed, pasted, cut or undone changes the text (a code editor's file that can't
+    /// be saved); it can still be selected, copied and searched.
+    read_only: bool,
+    /// A code editor's long lines wrap at its width instead of scrolling sideways.
+    soft_wrap: bool,
+    /// What starts a line comment in the code's language (⌘/).
+    line_comment: Option<SharedString>,
+    /// What Tab puts in a code editor and Shift-Tab takes out.
+    indent: SharedString,
+    /// The line marked wrong (from 0), its message, and the text's version it was marked for:
+    /// shown while the text is that.
+    error: Option<(usize, SharedString, u64)>,
     /// What colours the text as code, and the language.
     highlighter: Option<(crate::text::HighlightFn, SharedString)>,
-    /// The colours worked out last, and the text they're for.
-    highlights: Option<(String, crate::text::Highlights)>,
+    /// The colours, for the text as it is now: worked out away from the window's thread, and
+    /// moved with each edit until they're worked out again.
+    highlights: Option<crate::text::Highlights>,
+    /// The text's version the colours were last worked out for.
+    highlighted: Option<u64>,
+    /// The colours being worked out, and the edits since they were asked for, for them to
+    /// follow once they come.
+    highlighting: Option<Task<()>>,
+    pending_edits: Vec<Edit>,
     /// A code editor's find bar, once it's been opened.
     find: Option<Find>,
+    /// A code editor's go-to-line bar, while it's open.
+    goto: Option<GoTo>,
+    /// The caret's line is put in the middle of the view at the next draw (go to line).
+    center: bool,
+    /// A code editor's lines, laid out (input/code.rs).
+    code_layout: code::CodeLayout,
     rows: (usize, usize),
     submit_on_enter: bool,
     /// What the platform keyboard is told, over what the field works out for itself.
@@ -328,10 +411,21 @@ impl InputState {
             masked: false,
             multiline: false,
             code: false,
+            version: 0,
+            read_only: false,
+            soft_wrap: false,
+            line_comment: None,
+            indent: SharedString::new_static(INDENT),
             error: None,
             highlighter: None,
             highlights: None,
+            highlighted: None,
+            highlighting: None,
+            pending_edits: Vec::new(),
             find: None,
+            goto: None,
+            center: false,
+            code_layout: code::CodeLayout::default(),
             rows: (1, 1),
             submit_on_enter: false,
             keyboard: None,
@@ -375,7 +469,9 @@ impl InputState {
     /// Colours the text as code in `language` with `highlight`: gpui-core's `highlight`
     /// feature makes one (`Highlighter::new().into_fn(SyntaxTheme::from_theme(theme))`, which
     /// knows YAML among others), or a host brings its own. It's worked out again only when the
-    /// text changes; ranges out of order, overlapping or off a character's edge are passed over.
+    /// text changes, away from the window's thread, so a long file's typing never waits for it;
+    /// meanwhile the colours there move with the text. Ranges out of order, overlapping or off a
+    /// character's edge are passed over.
     pub fn highlight(
         mut self,
         highlight: crate::text::HighlightFn,
@@ -393,6 +489,10 @@ impl InputState {
     ) {
         self.highlighter = highlight;
         self.highlights = None;
+        self.highlighted = None;
+        self.highlighting = None;
+        self.pending_edits.clear();
+        self.code_layout.forget_shaped();
         cx.notify();
     }
 
@@ -401,7 +501,7 @@ impl InputState {
     /// didn't parse). It goes by itself when the text changes, or with `None`. Assistive tech
     /// reads it as the field's description.
     pub fn set_error_line(&mut self, error: Option<(usize, SharedString)>, cx: &mut Context<Self>) {
-        self.error = error.map(|(line, message)| (line, message, self.text.clone()));
+        self.error = error.map(|(line, message)| (line, message, self.version));
         cx.notify();
     }
 
@@ -409,25 +509,185 @@ impl InputState {
     pub fn error_line(&self) -> Option<(usize, SharedString)> {
         self.error
             .as_ref()
-            .filter(|(_, _, text)| *text == self.text)
+            .filter(|(_, _, version)| *version == self.version)
             .map(|(line, message, _)| (*line, message.clone()))
     }
 
-    /// The colours for the text as it is: worked out again only when it's changed.
-    fn refresh_highlights(&mut self) -> Option<&crate::text::Highlights> {
-        let (f, lang) = self.highlighter.as_ref()?;
-        if self.masked {
-            return None;
+    /// Whether nothing typed, pasted, cut or undone can change the text (see
+    /// [`set_read_only`](Self::set_read_only)).
+    pub fn read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
+    }
+
+    /// Makes the text read-only, or editable again: read-only, it can still be selected,
+    /// copied, searched and gone through (a file that can't be saved). The host's own
+    /// [`set_value`](Self::set_value) still changes it.
+    pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
+        if self.read_only != read_only {
+            self.read_only = read_only;
+            cx.notify();
         }
-        if self
-            .highlights
-            .as_ref()
-            .is_none_or(|(t, _)| *t != self.text)
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    /// What starts a line comment in a code editor's language (`//`, `#`, `--`): ⌘/ comments
+    /// the selected lines with it, or takes it off. Without one, ⌘/ goes on to the host.
+    pub fn line_comment(mut self, token: impl Into<SharedString>) -> Self {
+        self.line_comment = Some(token.into());
+        self
+    }
+
+    /// Changes what starts a line comment (see [`line_comment`](Self::line_comment)).
+    pub fn set_line_comment(&mut self, token: Option<SharedString>, cx: &mut Context<Self>) {
+        self.line_comment = token.filter(|t| !t.is_empty());
+        cx.notify();
+    }
+
+    /// What Tab puts in a code editor and Shift-Tab takes out: two spaces unless told
+    /// otherwise; a host that reads a file indented with tabs, or four spaces, says so.
+    pub fn set_indent(&mut self, unit: SharedString) {
+        if !unit.is_empty() {
+            self.indent = unit;
+        }
+    }
+
+    /// Whether a code editor's long lines wrap at its width (⌥Z), rather than scrolling
+    /// sideways.
+    pub fn soft_wrap(&self) -> bool {
+        self.soft_wrap
+    }
+
+    /// Wraps a code editor's long lines at its width, or lets them run on.
+    pub fn set_soft_wrap(&mut self, wrap: bool, cx: &mut Context<Self>) {
+        if self.soft_wrap != wrap {
+            self.soft_wrap = wrap;
+            self.scroll.x = px(0.);
+            self.followed = None;
+            self.code_layout.forget_shaped();
+            cx.notify();
+        }
+    }
+
+    /// The caret's line and column, both from 0 (the column in characters, a tab as one): a
+    /// status bar's "Ln 12, Col 5" is one more of each.
+    pub fn cursor_position(&self) -> (usize, usize) {
+        let c = self.cursor().min(self.text.len());
+        let line = if self.code {
+            self.code_layout.lines(&self.text, self.version).line_of(c)
+        } else {
+            self.text[..c].matches('\n').count()
+        };
+        let start = self.text[..c].rfind('\n').map_or(0, |i| i + 1);
+        (line, self.text[start..c].chars().count())
+    }
+
+    /// Puts the caret at `line` and `column` (both from 0, the column in characters; each is
+    /// kept inside the text), and scrolls there: to the middle of the view when it's out of it.
+    pub fn go_to(
+        &mut self,
+        line: usize,
+        column: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let _ = window;
+        let range = {
+            let lines = self.code_layout.lines(&self.text, self.version);
+            let line = line.min(lines.count().saturating_sub(1));
+            lines.range(line, self.text.len())
+        };
+        let at = self.text[range.clone()]
+            .char_indices()
+            .nth(column)
+            .map_or(range.end, |(i, _)| range.start + i);
+        self.goal_x = None;
+        self.move_to(at, cx);
+        self.center = true;
+    }
+
+    /// Asks for the colours of the text as it is now, away from the window's thread, unless
+    /// they're on their way or already for it. Once they come, the edits made meanwhile move
+    /// them to the text as it is then, and they're asked for again if it changed.
+    fn request_highlight(&mut self, cx: &mut Context<Self>) {
+        let Some((f, lang)) = self.highlighter.clone() else {
+            return;
+        };
+        if self.masked || self.highlighting.is_some() || self.highlighted == Some(self.version) {
+            return;
+        }
+        let (text, version) = (self.text.clone(), self.version);
+        self.pending_edits.clear();
+        self.highlighting = Some(cx.spawn(async move |this, cx| {
+            let spans = cx
+                .background_spawn(async move {
+                    let spans = f(&lang, &text);
+                    code::sanitize_spans(spans, &text)
+                })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                s.highlighting = None;
+                let mut spans = spans;
+                for e in std::mem::take(&mut s.pending_edits) {
+                    code::shift(&mut spans, e.start, e.old, e.new);
+                }
+                s.highlights = Some(spans);
+                s.highlighted = Some(version);
+                s.code_layout.forget_shaped();
+                if version != s.version {
+                    s.request_highlight(cx);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// After every change to the text: its version moves on, and the colours follow the edit
+    /// until they're worked out again. `start`, `old` and `new` say what changed: `old` bytes
+    /// at `start` are `new` bytes now.
+    fn edited(&mut self, start: usize, old: usize, new: usize) {
+        self.version += 1;
+        if let Some(h) = self.highlights.as_mut() {
+            code::shift(h, start, old, new);
+        }
+        if self.highlighting.is_some() {
+            self.pending_edits.push(Edit { start, old, new });
+        }
+    }
+
+    /// Puts `new` in place of `range` in the text, as an edit (see [`edited`](Self::edited)).
+    fn splice(&mut self, range: Range<usize>, new: &str) {
+        self.text.replace_range(range.clone(), new);
+        self.edited(range.start, range.len(), new.len());
+    }
+
+    /// Replaces the whole text with `new`: what changed is found from its ends, so the colours
+    /// keep their places outside it.
+    fn replace_whole(&mut self, new: String) -> String {
+        let old = std::mem::replace(&mut self.text, new);
+        let (a, b) = (old.as_bytes(), self.text.as_bytes());
+        let mut start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+        while start > 0 && !(old.is_char_boundary(start) && self.text.is_char_boundary(start)) {
+            start -= 1;
+        }
+        let room = a.len().min(b.len()) - start;
+        let mut end = a
+            .iter()
+            .rev()
+            .zip(b.iter().rev())
+            .take(room)
+            .take_while(|(x, y)| x == y)
+            .count();
+        while end > 0
+            && !(old.is_char_boundary(a.len() - end) && self.text.is_char_boundary(b.len() - end))
         {
-            let spans = f(lang, &self.text);
-            self.highlights = Some((self.text.clone(), spans));
+            end -= 1;
         }
-        self.highlights.as_ref().map(|(_, h)| h)
+        self.edited(start, a.len() - start - end, b.len() - start - end);
+        old
     }
 
     /// What it shows while empty.
@@ -463,6 +723,8 @@ impl InputState {
     /// opens on the top of the file).
     pub fn default_value(mut self, text: impl Into<String>) -> Self {
         self.text = sanitize(text.into(), self.multiline);
+        self.version += 1;
+        self.highlights = None;
         let at = if self.code { 0 } else { self.text.len() };
         self.selected = at..at;
         self
@@ -517,7 +779,10 @@ impl InputState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.text = sanitize(text.into(), self.multiline);
+        let text = sanitize(text.into(), self.multiline);
+        if text != self.text {
+            self.replace_whole(text);
+        }
         let end = self.text.len();
         self.selected = end..end;
         self.marked = None;
@@ -787,6 +1052,9 @@ impl InputState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only {
+            return;
+        }
         let mut new = sanitize(new.to_string(), self.multiline);
         if let Some(max) = self.max_chars {
             let kept = self.text.chars().count() - self.text[range.clone()].chars().count();
@@ -801,7 +1069,7 @@ impl InputState {
             kind
         };
         self.checkpoint(kind);
-        self.text.replace_range(range.clone(), &new);
+        self.splice(range.clone(), &new);
         let end = range.start + new.len();
         self.selected = end..end;
         self.reversed = false;
@@ -1059,12 +1327,16 @@ impl InputState {
     }
 
     fn undo_action(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         if let Some(s) = self.undo.pop() {
+            let selected = self.selected.clone();
+            let old = self.replace_whole(s.text);
             self.redo.push(Snapshot {
-                text: std::mem::take(&mut self.text),
-                selected: self.selected.clone(),
+                text: old,
+                selected,
             });
-            self.text = s.text;
             self.selected = s.selected;
             self.reversed = false;
             self.marked = None;
@@ -1076,12 +1348,16 @@ impl InputState {
     }
 
     fn redo_action(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         if let Some(s) = self.redo.pop() {
+            let selected = self.selected.clone();
+            let old = self.replace_whole(s.text);
             self.undo.push(Snapshot {
-                text: std::mem::take(&mut self.text),
-                selected: self.selected.clone(),
+                text: old,
+                selected,
             });
-            self.text = s.text;
             self.selected = s.selected;
             self.reversed = false;
             self.marked = None;
@@ -1092,19 +1368,51 @@ impl InputState {
         }
     }
 
-    /// A new line, keeping a code editor's indent.
+    /// A new line, keeping a code editor's indent: one more after a line that opens a block
+    /// (ending in `{`, `[`, `(` or `:`), and between a pair of brackets the closing one on a
+    /// line of its own after the caret's.
     fn break_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut text = String::from("\n");
+        let mut after = None;
         if self.code {
             let at = self.selected.start;
             let start = self.text[..at].rfind('\n').map_or(0, |i| i + 1);
-            text.extend(
-                self.text[start..at]
-                    .chars()
-                    .take_while(|c| *c == ' ' || *c == '\t'),
-            );
+            let indent: String = self.text[start..at]
+                .chars()
+                .take_while(|c| *c == ' ' || *c == '\t')
+                .collect();
+            text.push_str(&indent);
+            let before = self.text[start..at].trim_end();
+            // A colon opens a block only in Python: in YAML it ends a key, often a list's.
+            let python = self
+                .highlighter
+                .as_ref()
+                .is_some_and(|(_, l)| l == "python");
+            let opens = before.ends_with(['{', '[', '('])
+                || (python && before.ends_with(':') && !before.ends_with("::"));
+            if opens {
+                text.push_str(&self.indent);
+                let next = self.text[self.selected.end..].chars().next();
+                let pair = matches!(
+                    (before.chars().last(), next),
+                    (Some('{'), Some('}')) | (Some('['), Some(']')) | (Some('('), Some(')'))
+                );
+                if pair {
+                    after = Some(format!("\n{indent}"));
+                }
+            }
         }
-        self.replace(self.selected.clone(), &text, EditKind::Other, window, cx);
+        let range = self.selected.clone();
+        match after {
+            // The closing bracket's line after the caret's, the caret staying on its own.
+            Some(rest) if !self.read_only => {
+                let caret = range.start + text.len();
+                text.push_str(&rest);
+                self.replace(range, &text, EditKind::Other, window, cx);
+                self.selected = caret..caret;
+            }
+            _ => self.replace(range, &text, EditKind::Other, window, cx),
+        }
     }
 
     fn indent(&mut self, _: &Indent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1112,7 +1420,8 @@ impl InputState {
         if !self.code || !self.focus.is_focused(window) {
             cx.propagate();
         } else if self.selected.is_empty() {
-            self.replace(self.selected.clone(), INDENT, EditKind::Other, window, cx);
+            let unit = self.indent.clone();
+            self.replace(self.selected.clone(), &unit, EditKind::Other, window, cx);
         } else {
             self.reindent(true, window, cx);
         }
@@ -1129,6 +1438,11 @@ impl InputState {
     /// Moves every line the selection touches in (`more`) or out by one indent. A selection
     /// stays on the lines; a caret stays where it was in its line.
     fn reindent(&mut self, more: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
+        let unit = self.indent.clone();
+        let unit = unit.as_ref();
         let (a, b) = (self.selected.start, self.selected.end);
         let first = self.text[..a].rfind('\n').map_or(0, |i| i + 1);
         // A selection ending at a line's start doesn't take that line.
@@ -1145,9 +1459,9 @@ impl InputState {
             .enumerate()
             .map(|(i, line)| {
                 let out = if more {
-                    format!("{INDENT}{line}")
+                    format!("{unit}{line}")
                 } else {
-                    line.strip_prefix(INDENT)
+                    line.strip_prefix(unit)
                         .or_else(|| line.strip_prefix([' ', '\t']))
                         .unwrap_or(line)
                         .to_string()
@@ -1169,7 +1483,7 @@ impl InputState {
         }
         let caret = self.selected.is_empty();
         self.checkpoint(EditKind::Other);
-        self.text.replace_range(first..end, &new);
+        self.splice(first..end, &new);
         self.selected = if caret {
             let at = (a as isize + moved).max(first as isize) as usize;
             at..at
@@ -1192,8 +1506,24 @@ impl InputState {
             cx.propagate();
             return;
         }
+        self.open_find(false, window, cx);
+    }
+
+    fn find_replace(&mut self, _: &FindReplace, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.code {
+            cx.propagate();
+            return;
+        }
+        self.open_find(!self.read_only, window, cx);
+    }
+
+    /// Opens the find bar (and its replace row with `replacing`), what's selected on one line
+    /// as its query, the keyboard in the query.
+    fn open_find(&mut self, replacing: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.goto = None;
         if self.find.is_none() {
             let query = cx.new(|cx| InputState::new(window, cx).placeholder("Find"));
+            let replace = cx.new(|cx| InputState::new(window, cx).placeholder("Replace"));
             let events = cx.subscribe_in(
                 &query,
                 window,
@@ -1215,17 +1545,29 @@ impl InputState {
                     _ => {}
                 },
             );
+            let replace_events = cx.subscribe_in(
+                &replace,
+                window,
+                |this: &mut Self, _, e: &InputEvent, window, cx| {
+                    if let InputEvent::PressEnter { .. } = e {
+                        this.replace_one(window, cx);
+                    }
+                },
+            );
             self.find = Some(Find {
                 query,
+                replace,
                 open: false,
+                replacing: false,
                 matches: Vec::new(),
-                for_text: String::new(),
+                for_version: u64::MAX,
                 for_query: String::new(),
-                _events: events,
+                _events: [events, replace_events],
             });
         }
         let Some(f) = self.find.as_mut() else { return };
         f.open = true;
+        f.replacing = replacing;
         let query = f.query.clone();
         // A selection on one line is what's looked for.
         if !self.selected.is_empty() && !self.text[self.selected.clone()].contains('\n') {
@@ -1259,6 +1601,11 @@ impl InputState {
     }
 
     fn find_close(&mut self, _: &FindClose, window: &mut Window, cx: &mut Context<Self>) {
+        if self.goto.take().is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return;
+        }
         match self.find.as_mut() {
             Some(f) if f.open => {
                 f.open = false;
@@ -1269,12 +1616,198 @@ impl InputState {
         }
     }
 
+    /// Replaces the match that's selected with the replace row's text and selects the next;
+    /// with none selected, selects the next.
+    fn replace_one(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
+        self.refind(cx);
+        let Some(f) = self.find.as_ref() else { return };
+        let with = f.replace.read(cx).value().to_string();
+        if f.matches.contains(&self.selected) {
+            let at = self.selected.start;
+            self.replace(self.selected.clone(), &with, EditKind::Other, window, cx);
+            self.refind(cx);
+            self.go_to_match(at + with.len(), 1, cx);
+        } else {
+            self.go_to_match(self.selected.end, 1, cx);
+        }
+    }
+
+    fn replace_all_action(&mut self, _: &ReplaceAll, window: &mut Window, cx: &mut Context<Self>) {
+        self.replace_all(window, cx);
+    }
+
+    /// Replaces every match with the replace row's text, as one step to undo.
+    fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
+        self.refind(cx);
+        let Some(f) = self.find.as_ref() else { return };
+        if f.matches.is_empty() {
+            return;
+        }
+        let with = f.replace.read(cx).value().to_string();
+        let matches = f.matches.clone();
+        self.checkpoint(EditKind::Other);
+        let mut out = String::with_capacity(self.text.len());
+        let mut at = 0;
+        for r in &matches {
+            out.push_str(&self.text[at..r.start]);
+            out.push_str(&with);
+            at = r.end;
+        }
+        out.push_str(&self.text[at..]);
+        let first = matches[0].start;
+        self.replace_whole(out);
+        let end = first + with.len();
+        self.selected = end..end;
+        self.reversed = false;
+        self.marked = None;
+        self.goal_x = None;
+        self.last_edit = None;
+        self.refind(cx);
+        window.notify_text_input_changed(&self.focus);
+        cx.emit(InputEvent::Change);
+        cx.notify();
+    }
+
+    fn go_to_line(&mut self, _: &GoToLine, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.code {
+            cx.propagate();
+            return;
+        }
+        if let Some(f) = self.find.as_mut() {
+            f.open = false;
+        }
+        let (line, _) = self.cursor_position();
+        let field = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(format!("Line {}, or line:column", line + 1))
+        });
+        let events = cx.subscribe_in(
+            &field,
+            window,
+            |this: &mut Self, field, e: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = e {
+                    let typed = field.read(cx).value().to_string();
+                    if let Some((line, column)) = parse_line_column(&typed) {
+                        this.goto = None;
+                        this.go_to(line, column, window, cx);
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    }
+                }
+            },
+        );
+        field.update(cx, |f, cx| f.focus(window, cx));
+        self.goto = Some(GoTo {
+            field,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    /// ⌘/: comments every line the selection touches with the language's line comment, or
+    /// takes it off when every one of them (blank ones aside) has it, as VS Code does: put at
+    /// the lines' least indent, with a space after it; taken off with the space after it.
+    fn toggle_comment(&mut self, _: &ToggleComment, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(token) = self.line_comment.clone().filter(|_| self.code) else {
+            cx.propagate();
+            return;
+        };
+        if self.read_only {
+            return;
+        }
+        let (a, b) = (self.selected.start, self.selected.end);
+        let first = self.text[..a].rfind('\n').map_or(0, |i| i + 1);
+        let b = if b > a && self.text[..b].ends_with('\n') {
+            b - 1
+        } else {
+            b
+        };
+        let end = self.text[b..].find('\n').map_or(self.text.len(), |i| b + i);
+        let block = self.text[first..end].to_string();
+        let lines: Vec<&str> = block.split('\n').collect();
+        let blank = |l: &str| l.trim().is_empty();
+        let indent_of = |l: &str| l.len() - l.trim_start_matches([' ', '\t']).len();
+        let all = lines.iter().any(|l| !blank(l))
+            && lines.iter().filter(|l| !blank(l)).all(|l| {
+                l.trim_start_matches([' ', '\t'])
+                    .starts_with(token.as_ref())
+            });
+        let least = lines
+            .iter()
+            .filter(|l| !blank(l))
+            .map(|l| indent_of(l))
+            .min()
+            .unwrap_or(0);
+        // Each line's change: where in the block, how much went, and what came.
+        let mut edits: Vec<(usize, usize, String)> = Vec::new();
+        let mut at = first;
+        for l in &lines {
+            if !blank(l) || lines.len() == 1 {
+                if all {
+                    let i = indent_of(l);
+                    if l[i..].starts_with(token.as_ref()) {
+                        let mut n = token.len();
+                        if l[i + n..].starts_with(' ') {
+                            n += 1;
+                        }
+                        edits.push((at + i, n, String::new()));
+                    }
+                } else {
+                    let i = least.min(l.len());
+                    edits.push((at + i, 0, format!("{token} ")));
+                }
+            }
+            at += l.len() + 1;
+        }
+        if edits.is_empty() {
+            return;
+        }
+        let map = |o: usize| -> usize {
+            let mut moved = o as isize;
+            for (p, gone, came) in &edits {
+                if o >= p + gone {
+                    moved += came.len() as isize - *gone as isize;
+                } else if o > *p {
+                    moved -= (o - p) as isize;
+                }
+            }
+            moved.max(0) as usize
+        };
+        let (sa, sb) = (map(self.selected.start), map(self.selected.end));
+        let caret = self.selected.is_empty();
+        self.checkpoint(EditKind::Other);
+        for (p, gone, came) in edits.iter().rev() {
+            self.splice(*p..p + gone, came);
+        }
+        self.selected = if caret { sa..sa } else { sa..sb };
+        self.marked = None;
+        self.goal_x = None;
+        self.last_edit = None;
+        window.notify_text_input_changed(&self.focus);
+        cx.emit(InputEvent::Change);
+        cx.notify();
+    }
+
+    fn toggle_soft_wrap(&mut self, _: &ToggleSoftWrap, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.code {
+            cx.propagate();
+            return;
+        }
+        let wrap = !self.soft_wrap;
+        self.set_soft_wrap(wrap, cx);
+    }
+
     /// Finds the query in the text again if either changed: case aside where that keeps every
     /// character's place, as written otherwise.
     fn refind(&mut self, cx: &App) {
         let Some(f) = self.find.as_mut() else { return };
         let query = f.query.read(cx).value().to_string();
-        if f.for_text == self.text && f.for_query == query {
+        if f.for_version == self.version && f.for_query == query {
             return;
         }
         f.matches.clear();
@@ -1295,7 +1828,7 @@ impl InputState {
                 .take(MAX_MATCHES)
                 .collect();
         }
-        f.for_text = self.text.clone();
+        f.for_version = self.version;
         f.for_query = query;
     }
 
@@ -1320,11 +1853,13 @@ impl InputState {
         }
     }
 
-    /// The find bar, while it's open: its field, the current match's place and how many.
-    fn find_bar(&self) -> Option<(Entity<InputState>, Option<usize>, usize)> {
+    /// The find bar, while it's open: its field, the current match's place and how many, and
+    /// its replace row's field while that shows.
+    fn find_bar(&self) -> Option<FindBar> {
         let f = self.find.as_ref().filter(|f| f.open)?;
         let at = f.matches.iter().position(|r| *r == self.selected);
-        Some((f.query.clone(), at, f.matches.len()))
+        let replace = (f.replacing && !self.read_only).then(|| f.replace.clone());
+        Some((f.query.clone(), at, f.matches.len(), replace))
     }
 
     fn enter(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
@@ -1433,6 +1968,9 @@ impl InputState {
 
     /// The widest line's width.
     fn content_width(&self) -> Pixels {
+        if self.code_laid() {
+            return self.code_layout.width();
+        }
         self.layout
             .lines
             .iter()
@@ -1444,6 +1982,10 @@ impl InputState {
 
     fn content_height(&self) -> Pixels {
         let lh = self.layout.line_height;
+        if self.code_laid() {
+            let n = self.code_layout.lines(&self.text, self.version).count();
+            return (lh * self.code_layout.total_rows(n) as f32).max(lh);
+        }
         self.layout
             .lines
             .iter()
@@ -1454,6 +1996,9 @@ impl InputState {
 
     /// Where `offset` is, from the text's top left (before scrolling).
     fn position_for(&self, offset: usize) -> Option<Point<Pixels>> {
+        if self.code_laid() {
+            return self.code_position_for(offset);
+        }
         let shown = self.to_shown(offset);
         let lh = self.layout.line_height;
         let mut y = px(0.);
@@ -1472,6 +2017,9 @@ impl InputState {
 
     /// The offset nearest `p`, from the text's top left (before scrolling).
     fn index_for(&self, p: Point<Pixels>) -> Option<usize> {
+        if self.code_laid() {
+            return self.code_index_for(p);
+        }
         let lh = self.layout.line_height;
         let mut y = px(0.);
         let n = self.layout.lines.len();
@@ -1492,7 +2040,7 @@ impl InputState {
 
     fn index_for_screen(&self, p: Point<Pixels>) -> Option<usize> {
         let b = self.layout.bounds;
-        if self.layout.lines.is_empty() {
+        if self.layout.lines.is_empty() && !self.code_laid() {
             return Some(0);
         }
         self.index_for(p - b.origin + self.scroll)
@@ -1506,7 +2054,12 @@ impl InputState {
         let b = self.layout.bounds.size;
         let lh = self.layout.line_height;
         if self.multiline {
-            if c.y < self.scroll.y {
+            let center = std::mem::take(&mut self.center);
+            let out = c.y < self.scroll.y || c.y + lh > self.scroll.y + b.height;
+            if center && out {
+                // Gone to from afar (a line number): in the middle of the view, as VS Code.
+                self.scroll.y = c.y + lh / 2. - b.height / 2.;
+            } else if c.y < self.scroll.y {
                 self.scroll.y = c.y;
             } else if c.y + lh > self.scroll.y + b.height {
                 self.scroll.y = c.y + lh - b.height;
@@ -1625,7 +2178,7 @@ impl EntityInputHandler for InputState {
             let room = max.saturating_sub(kept);
             if marked.chars().count() > room {
                 let cut = fit(marked, room);
-                self.text.replace_range(r.clone(), &cut);
+                self.splice(r.clone(), &cut);
                 let end = r.start + cut.len();
                 self.selected = end..end;
                 self.reversed = false;
@@ -1660,6 +2213,9 @@ impl EntityInputHandler for InputState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only {
+            return;
+        }
         let range = range
             .as_ref()
             .map(|r| self.range_from_utf16(r))
@@ -1667,7 +2223,7 @@ impl EntityInputHandler for InputState {
             .unwrap_or(self.selected.clone());
         let new = sanitize(new.to_string(), self.multiline);
         self.checkpoint(EditKind::Typing);
-        self.text.replace_range(range.clone(), &new);
+        self.splice(range.clone(), &new);
         self.marked = (!new.is_empty()).then(|| range.start..range.start + new.len());
         let start16 = self.offset_to_utf16(range.start);
         let len16 = new.encode_utf16().count();
@@ -1798,6 +2354,45 @@ impl EntityInputHandler for InputState {
 
 fn css(v: f32) -> gpui::Rems {
     rems(v / 15.)
+}
+
+/// A code editor's bar over its top right (find, go to line): a popover's look, its own key
+/// context, and presses in it kept from the text under it.
+fn bar(
+    theme: &crate::theme::Theme,
+    id: &'static str,
+    context: &'static str,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .key_context(context)
+        .absolute()
+        .top(css(6.))
+        .right(css(10.))
+        .flex()
+        .gap(css(6.))
+        .px(css(8.))
+        .py(css(4.))
+        .rounded(theme.radius_md())
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.popover)
+        .text_color(theme.popover_foreground)
+        .font_family(theme.font_family.clone())
+        .text_size(theme.text.sm)
+        .shadow_md()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// What's typed in the go-to-line bar, `12` or `12:5` (from 1), as a line and column from 0.
+fn parse_line_column(typed: &str) -> Option<(usize, usize)> {
+    let mut parts = typed.trim().splitn(2, [':', ',']);
+    let line: usize = parts.next()?.trim().parse().ok()?;
+    let column = match parts.next() {
+        Some(c) => c.trim().parse::<usize>().ok()?,
+        None => 1,
+    };
+    Some((line.saturating_sub(1), column.saturating_sub(1)))
 }
 
 /// Draws an [`InputState`]: a field with shadcn/ui's look (`input.tsx`, `textarea.tsx`), or
@@ -1993,6 +2588,11 @@ impl RenderOnce for Input {
             .on_action(window.listener_for(&s, InputState::find_next))
             .on_action(window.listener_for(&s, InputState::find_previous))
             .on_action(window.listener_for(&s, InputState::find_close))
+            .on_action(window.listener_for(&s, InputState::find_replace))
+            .on_action(window.listener_for(&s, InputState::replace_all_action))
+            .on_action(window.listener_for(&s, InputState::go_to_line))
+            .on_action(window.listener_for(&s, InputState::toggle_comment))
+            .on_action(window.listener_for(&s, InputState::toggle_soft_wrap))
             .on_mouse_down(
                 MouseButton::Left,
                 window.listener_for(&s, InputState::mouse_down),
@@ -2027,64 +2627,108 @@ impl RenderOnce for Input {
         el.style().refine(&self.style);
         // A code editor's find bar, over its top right while it's open.
         let find = s.read(cx).find_bar();
-        let el = el.when_some(find, |el, (query, at, count)| {
+        let el = el.when_some(find, |el, (query, at, count, replace)| {
             let close = s.clone();
             let found = match (at, count) {
                 (_, 0) => "No matches".to_string(),
                 (Some(i), n) => format!("{} of {n}", i + 1),
                 (None, n) => format!("{n} found"),
             };
-            el.relative().child(
+            let t = bar_theme.clone();
+            let find_row = div()
+                .flex()
+                .items_center()
+                .gap(css(6.))
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Input::new(&query)
+                            .appearance(false)
+                            .accessibility_label("Find in the text"),
+                    ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(t.muted_foreground)
+                        .child(found),
+                )
+                .child(
+                    crate::Press::new("gpui-core-find-close")
+                        .accessibility_label("Close find")
+                        .debug_selector(|| "code-find-close".into())
+                        .flex_none()
+                        .rounded(t.radius_sm())
+                        .child(crate::Icon::new(crate::IconName::X).color(t.muted_foreground))
+                        .on_click(move |_, window, cx| {
+                            close.update(cx, |c, cx| c.find_close(&FindClose, window, cx))
+                        }),
+                );
+            let replace_row = replace.map(|field| {
+                let (one, all) = (s.clone(), s.clone());
+                let button = |id: &'static str, label: &'static str| {
+                    crate::Press::new(id)
+                        .accessibility_label(label)
+                        .flex_none()
+                        .px(css(6.))
+                        .rounded(t.radius_sm())
+                        .border_1()
+                        .border_color(t.border)
+                        .text_xs()
+                        .child(label)
+                };
                 div()
-                    .id("gpui-core-find")
-                    .key_context(FIND_CONTEXT)
-                    .debug_selector(|| "code-find".into())
-                    .absolute()
-                    .top(css(6.))
-                    .right(css(10.))
-                    .w(css(280.))
                     .flex()
                     .items_center()
                     .gap(css(6.))
-                    .px(css(8.))
-                    .py(css(4.))
-                    .rounded(bar_theme.radius_md())
-                    .border_1()
-                    .border_color(bar_theme.border)
-                    .bg(bar_theme.popover)
-                    .text_color(bar_theme.popover_foreground)
-                    .font_family(bar_theme.font_family.clone())
-                    .text_size(bar_theme.text.sm)
-                    .shadow_md()
-                    // A press in it is its own, not the text's.
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .pt(css(4.))
+                    .mt(css(2.))
+                    .border_t_1()
+                    .border_color(t.border)
                     .child(
                         div().flex_1().min_w_0().child(
-                            Input::new(&query)
+                            Input::new(&field)
                                 .appearance(false)
-                                .accessibility_label("Find in the text"),
+                                .accessibility_label("Replace with"),
                         ),
                     )
                     .child(
-                        div()
-                            .flex_none()
-                            .text_xs()
-                            .text_color(bar_theme.muted_foreground)
-                            .child(found),
+                        button("gpui-core-replace", "Replace")
+                            .debug_selector(|| "code-replace".into())
+                            .on_click(move |_, window, cx| {
+                                one.update(cx, |c, cx| c.replace_one(window, cx))
+                            }),
                     )
                     .child(
-                        crate::Press::new("gpui-core-find-close")
-                            .accessibility_label("Close find")
-                            .debug_selector(|| "code-find-close".into())
-                            .flex_none()
-                            .rounded(bar_theme.radius_sm())
-                            .child(
-                                crate::Icon::new(crate::IconName::X)
-                                    .color(bar_theme.muted_foreground),
-                            )
+                        button("gpui-core-replace-all", "Replace All")
+                            .debug_selector(|| "code-replace-all".into())
                             .on_click(move |_, window, cx| {
-                                close.update(cx, |c, cx| c.find_close(&FindClose, window, cx))
+                                all.update(cx, |c, cx| c.replace_all(window, cx))
                             }),
+                    )
+            });
+            el.relative().child(
+                bar(&bar_theme, "gpui-core-find", FIND_CONTEXT)
+                    .debug_selector(|| "code-find".into())
+                    .w(css(if replace_row.is_some() { 340. } else { 280. }))
+                    .flex_col()
+                    .child(find_row)
+                    .children(replace_row),
+            )
+        });
+        // Its go-to-line bar, in the same place.
+        let goto = s.read(cx).goto.as_ref().map(|g| g.field.clone());
+        let el = el.when_some(goto, |el, field| {
+            el.relative().child(
+                bar(&bar_theme, "gpui-core-goto", GOTO_CONTEXT)
+                    .debug_selector(|| "code-goto".into())
+                    .w(css(240.))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&field)
+                                .appearance(false)
+                                .accessibility_label("Go to line"),
+                        ),
                     ),
             )
         });
@@ -2128,6 +2772,11 @@ struct Prepaint {
     matches: Vec<Bounds<Pixels>>,
     selection: Vec<Bounds<Pixels>>,
     caret: Option<Bounds<Pixels>>,
+    /// A code editor's lines in view, shaped, and where each is drawn (the others' lines are
+    /// the state's, at `origins`).
+    painted: Vec<(Point<Pixels>, std::rc::Rc<WrappedLine>)>,
+    /// A code editor's current line: a band across it while nothing is selected.
+    current: Option<Bounds<Pixels>>,
 }
 
 /// The shown text's runs: the placeholder, or the text in its code colours (if it has them)
@@ -2342,7 +2991,12 @@ impl Element for TextBox {
         // A code editor's line numbers: a column wide enough for the last one's digits (two at
         // least), and a little room before the text.
         let gutter = self.gutter.then(|| {
-            let digits = self.state.read(cx).text.matches('\n').count() + 1;
+            let s = self.state.read(cx);
+            let digits = if s.code_laid() {
+                s.code_layout.lines(&s.text, s.version).count()
+            } else {
+                s.text.matches('\n').count() + 1
+            };
             let digits = digits.to_string().len().max(2);
             let zero = window.text_system().shape_line(
                 "0".into(),
@@ -2367,14 +3021,17 @@ impl Element for TextBox {
             ),
             None => bounds,
         };
-        self.state.update(cx, |s, _| {
+        if self.state.read(cx).code_laid() {
+            return self.prepaint_code(all, bounds, gutter.is_some(), window, cx);
+        }
+        self.state.update(cx, |s, cx| {
             let shown = s.shown();
-            s.refresh_highlights();
+            s.request_highlight(cx);
             let spans = s
                 .highlighter
                 .as_ref()
                 .and(s.highlights.as_ref())
-                .map(|(_, h)| h);
+                .filter(|_| s.highlighted.is_some());
             let (text, mut runs) = runs_for(
                 s,
                 &shown,
@@ -2445,7 +3102,11 @@ impl Element for TextBox {
         let error_line = s.error_line();
         // The find bar's matches on the lines in view.
         let mut matches = Vec::new();
-        if let Some(f) = s.find.as_ref().filter(|f| f.open && f.for_text == s.text) {
+        if let Some(f) = s
+            .find
+            .as_ref()
+            .filter(|f| f.open && f.for_version == s.version)
+        {
             let from = s
                 .layout
                 .lines
@@ -2574,6 +3235,8 @@ impl Element for TextBox {
             matches,
             selection,
             caret,
+            painted: Vec::new(),
+            current: None,
         }
     }
 
@@ -2618,6 +3281,13 @@ impl Element for TextBox {
             point(left, bounds.top()),
             point(bounds.right() + ink, bounds.bottom()),
         );
+        // A code editor's current line, across its numbers and its text.
+        if let Some(band) = p.current.take() {
+            let mask = Bounds::from_corners(bounds.origin, bounds.bottom_right());
+            window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
+                window.paint_quad(fill(band, theme.foreground.opacity(0.045)));
+            });
+        }
         window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
             if let Some((band, _, _)) = &p.error {
                 window.paint_quad(fill(*band, theme.destructive.opacity(0.14)));
@@ -2639,6 +3309,9 @@ impl Element for TextBox {
                 }
             }
             self.state.update(cx, |s, _| s.layout.lines = lines);
+            for (origin, line) in p.painted.drain(..) {
+                let _ = line.paint(origin, lh, TextAlign::Left, None, window, cx);
+            }
             if let Some((_, at, message)) = p.error.take() {
                 let _ = message.paint(at, lh, TextAlign::Left, None, window, cx);
             }
@@ -2783,5 +3456,280 @@ mod tests {
         let at = bounds(&mut vcx, format!("otp-slot-{id}-2")).center();
         assert_eq!(tap(&mut vcx, at), 1);
         assert_eq!(tap(&mut vcx, at), 1, "not asked again with the focus kept");
+    }
+}
+
+#[cfg(test)]
+mod code_tests {
+    use gpui::{
+        AppContext as _, ClipboardItem, Context, Entity, IntoElement, ParentElement as _, Render,
+        Styled as _, TestAppContext, VisualTestContext, Window, div, px,
+    };
+
+    use crate::{Input, InputState, Root};
+
+    struct Editor {
+        code: Entity<InputState>,
+    }
+
+    impl Render for Editor {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                div()
+                    .w(px(600.))
+                    .h(px(300.))
+                    .child(Input::new(&self.code).size_full()),
+            )
+        }
+    }
+
+    /// A code editor with `text`, focused, its caret at the start.
+    fn editor<'a>(
+        cx: &'a mut TestAppContext,
+        text: &str,
+        setup: impl FnOnce(InputState) -> InputState + 'static,
+    ) -> (Entity<InputState>, &'a mut VisualTestContext) {
+        cx.update(crate::init);
+        let text = text.to_string();
+        let made = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let m = made.clone();
+        let (_, vcx) = cx.add_window_view(move |window, cx| {
+            let code = cx.new(|cx| setup(InputState::code(window, cx).default_value(text)));
+            *m.borrow_mut() = Some(code.clone());
+            let editor = cx.new(|_| Editor { code });
+            Root::new(editor, window, cx)
+        });
+        vcx.update(|window, _| window.activate_window());
+        vcx.run_until_parked();
+        let code = made.borrow().clone().unwrap();
+        vcx.update(|window, cx| code.update(cx, |c, cx| c.focus(window, cx)));
+        vcx.run_until_parked();
+        (code, vcx)
+    }
+
+    fn value(code: &Entity<InputState>, vcx: &mut VisualTestContext) -> String {
+        code.read_with(vcx, |c, _| c.value().to_string())
+    }
+
+    #[gpui::test]
+    fn command_slash_comments_the_lines_and_takes_it_off_again(cx: &mut TestAppContext) {
+        let (code, vcx) = editor(cx, "fn a() {\n    one();\n\n    two();\n}", |s| {
+            s.line_comment("//")
+        });
+        // The two calls and the blank line between them.
+        code.update(vcx, |c, cx| c.select(13..32, cx));
+        vcx.dispatch_action(super::ToggleComment);
+        assert_eq!(
+            value(&code, vcx),
+            "fn a() {\n    // one();\n\n    // two();\n}"
+        );
+        vcx.dispatch_action(super::ToggleComment);
+        assert_eq!(value(&code, vcx), "fn a() {\n    one();\n\n    two();\n}");
+        // Each a step of its own to undo.
+        vcx.dispatch_action(super::ToggleComment);
+        vcx.dispatch_action(super::Undo);
+        assert_eq!(value(&code, vcx), "fn a() {\n    one();\n\n    two();\n}");
+        // A caret's line, at its indent; a line already commented is uncommented.
+        code.update(vcx, |c, cx| c.select(0..0, cx));
+        vcx.dispatch_action(super::ToggleComment);
+        assert_eq!(
+            value(&code, vcx),
+            "// fn a() {\n    one();\n\n    two();\n}"
+        );
+    }
+
+    #[gpui::test]
+    fn without_a_comment_token_command_slash_does_nothing(cx: &mut TestAppContext) {
+        let (code, vcx) = editor(cx, "plain text", |s| s);
+        vcx.dispatch_action(super::ToggleComment);
+        assert_eq!(value(&code, vcx), "plain text");
+    }
+
+    #[gpui::test]
+    fn replace_all_is_one_step_to_undo(cx: &mut TestAppContext) {
+        let (code, vcx) = editor(cx, "let a = 1;\nlet b = a + a;", |s| s);
+        vcx.dispatch_action(super::FindReplace);
+        let (query, replace) = code.read_with(vcx, |c, _| {
+            let f = c.find.as_ref().expect("the find bar");
+            (f.query.clone(), f.replace.clone())
+        });
+        assert!(
+            code.read_with(vcx, |c, _| c.find_bar().and_then(|b| b.3).is_some()),
+            "the replace row shows"
+        );
+        vcx.update(|window, cx| {
+            query.update(cx, |q, cx| q.set_value("a", window, cx));
+            replace.update(cx, |r, cx| r.set_value("total", window, cx));
+        });
+        // set_value isn't an edit, so the matches are found when asked.
+        code.update_in(vcx, |c, window, cx| c.replace_all(window, cx));
+        assert_eq!(value(&code, vcx), "let total = 1;\nlet b = total + total;");
+        vcx.update(|window, cx| code.update(cx, |c, cx| c.focus(window, cx)));
+        vcx.dispatch_action(super::Undo);
+        assert_eq!(value(&code, vcx), "let a = 1;\nlet b = a + a;");
+    }
+
+    #[gpui::test]
+    fn replace_takes_the_selected_match_and_moves_on(cx: &mut TestAppContext) {
+        let (code, vcx) = editor(cx, "x x x", |s| s);
+        vcx.dispatch_action(super::FindReplace);
+        let (query, replace) = code.read_with(vcx, |c, _| {
+            let f = c.find.as_ref().unwrap();
+            (f.query.clone(), f.replace.clone())
+        });
+        vcx.update(|window, cx| {
+            query.update(cx, |q, cx| q.set_value("x", window, cx));
+            replace.update(cx, |r, cx| r.set_value("yy", window, cx));
+        });
+        code.update(vcx, |c, cx| c.select(2..3, cx));
+        code.update_in(vcx, |c, window, cx| c.replace_one(window, cx));
+        assert_eq!(value(&code, vcx), "x yy x");
+        assert_eq!(
+            code.read_with(vcx, |c, _| c.selection()),
+            5..6,
+            "the next match is selected"
+        );
+    }
+
+    #[gpui::test]
+    fn go_to_puts_the_caret_on_the_line_and_says_where_it_is(cx: &mut TestAppContext) {
+        let text: String = (1..=200).map(|i| format!("line {i}\n")).collect();
+        let (code, vcx) = editor(cx, &text, |s| s);
+        assert_eq!(code.read_with(vcx, |c, _| c.cursor_position()), (0, 0));
+        code.update_in(vcx, |c, window, cx| c.go_to(149, 3, window, cx));
+        vcx.run_until_parked();
+        assert_eq!(code.read_with(vcx, |c, _| c.cursor_position()), (149, 3));
+        // Past the end of the line, and of the text: kept inside.
+        code.update_in(vcx, |c, window, cx| c.go_to(9, 99, window, cx));
+        assert_eq!(code.read_with(vcx, |c, _| c.cursor_position()), (9, 7));
+        code.update_in(vcx, |c, window, cx| c.go_to(9999, 0, window, cx));
+        assert_eq!(code.read_with(vcx, |c, _| c.cursor_position()), (200, 0));
+        // The bar: ⌃G, a line and a column, Enter.
+        vcx.dispatch_action(super::GoToLine);
+        let field = code
+            .read_with(vcx, |c, _| c.goto.as_ref().map(|g| g.field.clone()))
+            .expect("the bar");
+        vcx.update(|window, cx| field.update(cx, |f, cx| f.set_value("12:4", window, cx)));
+        field.update(vcx, |_, cx| {
+            cx.emit(super::InputEvent::PressEnter { secondary: false })
+        });
+        vcx.run_until_parked();
+        assert_eq!(code.read_with(vcx, |c, _| c.cursor_position()), (11, 3));
+        assert!(
+            code.read_with(vcx, |c, _| c.goto.is_none()),
+            "the bar closed"
+        );
+        assert_eq!(super::parse_line_column(" 7 "), Some((6, 0)));
+        assert_eq!(super::parse_line_column("x"), None);
+    }
+
+    #[gpui::test]
+    fn read_only_text_copies_but_never_changes(cx: &mut TestAppContext) {
+        let (code, vcx) = editor(cx, "keep me", |s| s.read_only(true));
+        vcx.simulate_input("x");
+        vcx.dispatch_action(super::Backspace);
+        vcx.write_to_clipboard(ClipboardItem::new_string("pasted".into()));
+        vcx.dispatch_action(super::Paste);
+        vcx.dispatch_action(super::Enter);
+        vcx.dispatch_action(super::Indent);
+        assert_eq!(value(&code, vcx), "keep me");
+        code.update(vcx, |c, cx| c.select(0..4, cx));
+        vcx.dispatch_action(super::Cut);
+        assert_eq!(value(&code, vcx), "keep me", "cut only copies");
+        vcx.dispatch_action(super::Copy);
+        assert_eq!(
+            vcx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            Some("keep")
+        );
+        // Made editable again.
+        code.update(vcx, |c, cx| c.set_read_only(false, cx));
+        code.update(vcx, |c, cx| c.select(0..0, cx));
+        vcx.simulate_input("x");
+        assert_eq!(value(&code, vcx), "xkeep me");
+    }
+
+    #[gpui::test]
+    fn option_z_wraps_long_lines(cx: &mut TestAppContext) {
+        let (code, vcx) = editor(cx, "short", |s| s);
+        assert!(!code.read_with(vcx, |c, _| c.soft_wrap()));
+        vcx.dispatch_action(super::ToggleSoftWrap);
+        assert!(code.read_with(vcx, |c, _| c.soft_wrap()));
+        vcx.dispatch_action(super::ToggleSoftWrap);
+        assert!(!code.read_with(vcx, |c, _| c.soft_wrap()));
+    }
+
+    #[gpui::test]
+    fn enter_indents_after_a_line_that_opens_a_block(cx: &mut TestAppContext) {
+        let (code, vcx) = editor(cx, "    if x {}", |s| s);
+        code.update(vcx, |c, cx| c.select(10..10, cx));
+        vcx.dispatch_action(super::Enter);
+        assert_eq!(value(&code, vcx), "    if x {\n      \n    }");
+        assert_eq!(code.read_with(vcx, |c, _| c.cursor_position()), (1, 6));
+        // After a colon in Python, one more; after a plain line, the same.
+        let plain: crate::text::HighlightFn = std::sync::Arc::new(|_: &str, _: &str| Vec::new());
+        let (code, vcx) = editor(cx, "def f():", move |s| s.highlight(plain, "python"));
+        code.update(vcx, |c, cx| c.select(8..8, cx));
+        code.update(vcx, |c, _| c.set_indent("    ".into()));
+        vcx.dispatch_action(super::Enter);
+        vcx.simulate_input("x");
+        vcx.dispatch_action(super::Enter);
+        assert_eq!(value(&code, vcx), "def f():\n    x\n    ");
+        // Tab puts in the host's unit.
+        vcx.dispatch_action(super::Indent);
+        assert_eq!(value(&code, vcx), "def f():\n    x\n        ");
+        // In YAML a colon ends a key: no more than the line had.
+        let (code, vcx) = editor(cx, "rules:", |s| s);
+        code.update(vcx, |c, cx| c.select(6..6, cx));
+        vcx.dispatch_action(super::Enter);
+        assert_eq!(value(&code, vcx), "rules:\n");
+    }
+
+    #[gpui::test]
+    fn a_long_file_paints_only_the_lines_in_view(cx: &mut TestAppContext) {
+        let text: String = (0..5_000).map(|i| format!("let x{i} = {i};\n")).collect();
+        let (code, vcx) = editor(cx, &text, |s| s);
+        super::code::PAINTED.with(|n| n.set(0));
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let painted = super::code::PAINTED.with(|n| n.get());
+        assert!(
+            painted > 0 && painted < 100,
+            "{painted} lines painted of 5,000"
+        );
+        // Far down, the same.
+        code.update_in(vcx, |c, window, cx| c.go_to(4_000, 0, window, cx));
+        super::code::PAINTED.with(|n| n.set(0));
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let painted = super::code::PAINTED.with(|n| n.get());
+        assert!(
+            painted > 0 && painted < 100,
+            "{painted} lines painted at line 4,000"
+        );
+        assert_eq!(code.read_with(vcx, |c, _| c.cursor_position()), (4_000, 0));
+    }
+
+    #[gpui::test]
+    fn colours_move_with_an_edit_until_worked_out_again(cx: &mut TestAppContext) {
+        let mut spans: crate::text::Highlights = vec![
+            (0..3, gpui::HighlightStyle::default()),
+            (4..7, gpui::HighlightStyle::default()),
+            (8..11, gpui::HighlightStyle::default()),
+        ];
+        let _ = cx;
+        // Two bytes typed inside the second: it grows; the third moves; the first stays.
+        super::code::shift(&mut spans, 5, 0, 2);
+        assert_eq!(
+            spans.iter().map(|(r, _)| r.clone()).collect::<Vec<_>>(),
+            [0..3, 4..9, 10..13]
+        );
+        // A deletion across the first's end and the second's start: both go.
+        super::code::shift(&mut spans, 2, 3, 0);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].0, 7..10);
     }
 }

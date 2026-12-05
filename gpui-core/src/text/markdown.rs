@@ -5,6 +5,8 @@ use pulldown_cmark::{
     Alignment, CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd,
 };
 
+use gpui::SharedString;
+
 use super::paragraph::{Marks, Paragraph};
 
 /// The most text, and the deepest nesting, a TextView takes; past them the rest is dropped, so
@@ -202,6 +204,8 @@ struct Builder {
     html: Option<String>,
     /// An image's description, while its tags are open.
     image: Option<String>,
+    /// The image's address, while its description is read.
+    image_src: Option<String>,
     /// How deep inside containers past the limit: their content is dropped.
     skipping: usize,
     /// How deep this reading is: an HTML block's text is read again, one deeper.
@@ -347,7 +351,10 @@ impl Builder {
                 link: Some(dest_url.to_string().into()),
                 ..self.marks()
             }),
-            Tag::Image { .. } => self.image = Some(String::new()),
+            Tag::Image { dest_url, .. } => {
+                self.image = Some(String::new());
+                self.image_src = Some(dest_url.to_string());
+            }
             // Not turned on: superscript, subscript, definition lists, metadata.
             _ => {}
         }
@@ -444,8 +451,10 @@ impl Builder {
                     } else {
                         alt
                     };
+                    let src = self.image_src.take().filter(|s| !s.is_empty());
                     let marks = Marks {
                         muted: true,
+                        image: src.map(SharedString::from),
                         ..self.marks()
                     };
                     self.inline(&alt, marks);
@@ -842,6 +851,7 @@ fn convert_events(
         code: None,
         html: None,
         image: None,
+        image_src: None,
         skipping: 0,
         depth,
         after_math: false,

@@ -12,8 +12,8 @@ pub use markdown::{
     Align, Block, Item, MATH_LANGUAGE, MATH_SOURCE_LANGUAGE, parse as parse_markdown,
 };
 pub use view::{
-    BlockGap, BlockKind, CodeBlock, HeadingMargins, InlineCodeStyle, TextView, TextViewColors,
-    TextViewStyle,
+    BlockGap, BlockKind, CodeBlock, HeadingMargins, ImageFn, InlineCodeStyle, TextView,
+    TextViewColors, TextViewStyle,
 };
 
 /// A piece of code's highlighted ranges (bytes, on character boundaries, in order, none

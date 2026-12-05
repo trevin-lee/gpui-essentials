@@ -37,6 +37,9 @@ pub struct Marks {
     /// Inline math: the text is its TeX (also marked `code`, as it's drawn when it isn't
     /// typeset). A TextView typesets it, with gpui-core's `math` feature.
     pub math: bool,
+    /// An image's description: the text is what it says, and this its address. A TextView
+    /// draws the picture instead when its host has it ([`TextView::images`](super::TextView::images)).
+    pub image: Option<SharedString>,
 }
 
 /// A box in the text that the host draws an element in: its size, and where its baseline is
