@@ -335,3 +335,135 @@ fn on_the_mac_targets_come_with_the_first_finger(cx: &mut TestAppContext) {
     swipe(cx, at, offset(at, 60., 40.));
     assert_eq!(position(&flow, cx, "b"), xy(160., 290.));
 }
+
+fn ink_nodes(flow: &gpui::Entity<Flow>, cx: &VisualTestContext) -> Vec<Node> {
+    flow.read_with(cx, |f, _| {
+        f.nodes()
+            .iter()
+            .filter(|n| n.kind == "ink")
+            .cloned()
+            .collect()
+    })
+}
+
+/// An iPad's canvas whose host says what each touch is made with (`kind`, which a test
+/// changes as it goes), the Pencil pressing at half force, where only the Pencil inks.
+fn pencil_and_fingers(
+    cx: &mut TestAppContext,
+    kind: Rc<Cell<PointerKind>>,
+) -> (gpui::Entity<Flow>, Events, &mut VisualTestContext) {
+    fingers(cx, move |f| {
+        with_three(f)
+            .with_pointer(move || match kind.get() {
+                PointerKind::Pen => Pointer::new(PointerKind::Pen).with_force(0.5),
+                other => Pointer::new(other),
+            })
+            .with_options(|o| o.finger_inks = false)
+    })
+}
+
+#[gpui::test]
+fn a_pencil_drag_draws_with_the_pen_and_never_pans(cx: &mut TestAppContext) {
+    let kind = Rc::new(Cell::new(PointerKind::Pen));
+    let (flow, _, cx) = pencil_and_fingers(cx, kind);
+    let brush = Pen::new(ink::InkTool::Brush, 0x2030_d0ff, 4.);
+    flow.update(cx, |f, cx| f.set_tool(Tool::Pen(brush), cx));
+    let from = screen(&flow, cx, xy(600., 60.));
+    swipe(cx, from, offset(from, 120., 40.));
+    let ink = ink_nodes(&flow, cx);
+    assert_eq!(ink.len(), 1, "the Pencil's drag is a stroke");
+    assert_eq!(flow.read_with(cx, |f, _| f.viewport()), Viewport::default());
+    let stroke = ink::InkStroke::of(&ink[0]).unwrap();
+    assert_eq!(stroke.tool, ink::InkTool::Brush);
+    let (first, last) = (stroke.points[0], *stroke.points.last().unwrap());
+    let (a, b) = (stroke.place(first.x, first.y), stroke.place(last.x, last.y));
+    assert!(
+        (a.x - 600.).abs() < 0.5 && (b.x - 720.).abs() < 0.5,
+        "{a:?} {b:?}"
+    );
+    assert!(
+        stroke.points.iter().all(|p| p.force == 0.5),
+        "pressed as hard as the host says"
+    );
+    // Starting on a node, it draws over it and leaves it where it was.
+    let on = center(&flow, cx, "b");
+    swipe(cx, on, offset(on, 60., 40.));
+    assert_eq!(ink_nodes(&flow, cx).len(), 2);
+    assert_eq!(position(&flow, cx, "b"), xy(100., 250.));
+    assert_eq!(flow.read_with(cx, |f, _| f.viewport()), Viewport::default());
+    // A tap is a dot.
+    tap(cx, screen(&flow, cx, xy(650., 450.)));
+    assert_eq!(ink_nodes(&flow, cx).len(), 3);
+}
+
+#[gpui::test]
+fn a_pencil_drag_rubs_out_with_the_eraser(cx: &mut TestAppContext) {
+    let kind = Rc::new(Cell::new(PointerKind::Pen));
+    let (flow, _, cx) = pencil_and_fingers(cx, kind);
+    flow.update(cx, |f, cx| {
+        f.set_tool(Tool::Pen(Pen::new(ink::InkTool::Ball, 0xff, 3.)), cx)
+    });
+    let from = screen(&flow, cx, xy(600., 60.));
+    swipe(cx, from, offset(from, 120., 0.));
+    assert_eq!(ink_nodes(&flow, cx).len(), 1);
+    flow.update(cx, |f, cx| f.set_tool(Tool::Eraser, cx));
+    let across = screen(&flow, cx, xy(660., 20.));
+    swipe(cx, across, offset(across, 0., 80.));
+    assert!(ink_nodes(&flow, cx).is_empty());
+    assert_eq!(flow.read_with(cx, |f, _| f.viewport()), Viewport::default());
+}
+
+#[gpui::test]
+fn a_finger_drag_pans_and_a_tap_selects_whatever_the_tool(cx: &mut TestAppContext) {
+    let kind = Rc::new(Cell::new(PointerKind::Finger));
+    let (flow, _, cx) = pencil_and_fingers(cx, kind.clone());
+    for tool in [
+        Tool::Pen(Pen::new(ink::InkTool::Ball, 0xff, 3.)),
+        Tool::Eraser,
+    ] {
+        flow.update(cx, |f, cx| {
+            f.set_tool(tool, cx);
+            f.set_viewport(Viewport::default(), cx);
+        });
+        let pane = screen(&flow, cx, xy(600., 60.));
+        swipe(cx, pane, offset(pane, -50., 30.));
+        flow.read_with(cx, |f, _| {
+            let v = f.viewport();
+            assert!(
+                (v.x + 50.).abs() < 0.5 && (v.y - 30.).abs() < 0.5,
+                "{tool:?}: {v:?}"
+            );
+        });
+        // A tap on a node selects it, and one on the pane puts no dot down.
+        tap(cx, center(&flow, cx, "c"));
+        assert_eq!(flow.read_with(cx, |f, _| f.selected_nodes()), ["c"]);
+        tap(cx, screen(&flow, cx, xy(650., 450.)));
+        assert!(ink_nodes(&flow, cx).is_empty(), "{tool:?}");
+    }
+    // The Pencil, just after, still draws.
+    flow.update(cx, |f, cx| {
+        f.set_tool(Tool::Pen(Pen::new(ink::InkTool::Ball, 0xff, 3.)), cx)
+    });
+    kind.set(PointerKind::Pen);
+    let from = screen(&flow, cx, xy(600., 60.));
+    swipe(cx, from, offset(from, 80., 20.));
+    assert_eq!(ink_nodes(&flow, cx).len(), 1);
+}
+
+#[gpui::test]
+fn where_no_one_says_what_touches_a_finger_draws_with_the_pen(cx: &mut TestAppContext) {
+    // A phone's canvas: no stylus to tell apart, and fingers ink (the default).
+    let (flow, _, cx) = fingers(cx, with_three);
+    flow.update(cx, |f, cx| {
+        f.set_tool(Tool::Pen(Pen::new(ink::InkTool::Ball, 0xff, 3.)), cx)
+    });
+    let from = screen(&flow, cx, xy(600., 60.));
+    swipe(cx, from, offset(from, 100., 30.));
+    assert_eq!(ink_nodes(&flow, cx).len(), 1);
+    assert_eq!(flow.read_with(cx, |f, _| f.viewport()), Viewport::default());
+    // And with the select tool it pans, as ever (off the stroke, which it would move).
+    flow.update(cx, |f, cx| f.set_tool(Tool::Select, cx));
+    let pane = screen(&flow, cx, xy(650., 450.));
+    swipe(cx, pane, offset(pane, -40., 0.));
+    assert!((flow.read_with(cx, |f, _| f.viewport().x) + 40.).abs() < 0.5);
+}
