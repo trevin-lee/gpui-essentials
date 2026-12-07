@@ -243,6 +243,12 @@ pub struct FlowOptions {
     /// Flow's `edgesReconnectable`: a press within 10 points of the end (a finger's reach on
     /// touch) takes it. On by default.
     pub edges_reconnectable: bool,
+    /// Whether a finger draws and rubs out with the pen and the eraser, as a mouse and a stylus
+    /// do. Off, a finger's press is the select tool's whatever the tool (a drag pans, a tap
+    /// selects), so only a stylus marks the canvas, as PencilKit's `pencilOnly` drawing policy
+    /// has it; that takes a host that says which presses are a stylus's
+    /// ([`Flow::with_pointer`]). On by default.
+    pub finger_inks: bool,
     /// What assistive technology calls the canvas ("Mind map", say); "Canvas" by default.
     /// Each node in it is a group named by [`Node::accessible_name`], and each edge one named
     /// by [`Flow::edge_name`].
@@ -292,6 +298,7 @@ impl Default for FlowOptions {
             auto_pan_speed: 15.,
             connect_on_click: true,
             edges_reconnectable: true,
+            finger_inks: true,
             aria_label: "Canvas".into(),
         }
     }
@@ -328,6 +335,42 @@ pub enum Tool {
     /// eraser does): one edit for the whole drag.
     Eraser,
 }
+
+/// What a press on the canvas is made with. GPUI's events don't say, so a host that can tell
+/// (on iPadOS, `UITouch.type`) says through [`Flow::with_pointer`]; without one a touch is a
+/// finger's and any other press a mouse's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PointerKind {
+    /// A mouse or a trackpad.
+    #[default]
+    Mouse,
+    Finger,
+    /// A stylus (the Apple Pencil): with the pen or the eraser it always draws or rubs out,
+    /// and never pans.
+    Pen,
+}
+
+/// The host's word on the press under way: what it's made with and, for a stylus, how hard
+/// it's pressed (`0.0..=1.0`, as GPUI's `TouchEvent::force`; 1 where there's none).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pointer {
+    pub kind: PointerKind,
+    pub force: Option<f32>,
+}
+
+impl Pointer {
+    pub fn new(kind: PointerKind) -> Self {
+        Self { kind, force: None }
+    }
+
+    /// This pointer, pressed this hard.
+    pub fn with_force(mut self, force: f32) -> Self {
+        self.force = Some(force);
+        self
+    }
+}
+
+type PointerProbe = Rc<dyn Fn() -> Pointer>;
 
 /// A pen: its tool, its colour as `0xRRGGBBAA`, and its width in points.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -738,6 +781,9 @@ struct TouchPress {
     hold: Option<Task<()>>,
     /// The context menu was shown: the rest of the touch does nothing.
     held: bool,
+    /// It draws or rubs out: every move is the stroke's, from the first point, and it's never
+    /// held for a menu.
+    ink: bool,
 }
 
 /// How far (in points) a finger may move and still tap, and how long it must stay put for a
@@ -775,6 +821,8 @@ pub struct Flow {
     panels: Vec<(PanelPosition, PanelRenderer)>,
     node_toolbar: Option<(ToolbarPlace, ToolbarRenderer)>,
     valid_connection: Option<ConnectionCheck>,
+    /// The host's word on what each press is made with ([`Flow::with_pointer`]).
+    pointer: Option<PointerProbe>,
     /// What was last copied, cut or pasted (a hash of its JSON), and how many times it's been
     /// pasted since: each paste lands a step further along.
     pastes: Option<(u64, i32)>,
@@ -1024,6 +1072,7 @@ impl Flow {
             panels: Vec::new(),
             node_toolbar: None,
             valid_connection: None,
+            pointer: None,
             pastes: None,
             key_resize: None,
             delete_check: None,
@@ -1297,6 +1346,15 @@ impl Flow {
         render: impl Fn(&Node, &NodeContext, &Flow, &mut Window, &mut App) -> AnyElement + 'static,
     ) -> Self {
         self.node_kinds.insert(kind.into(), Rc::new(render));
+        self
+    }
+
+    /// Says what each press is made with (a mouse, a finger or a stylus) and how hard a stylus
+    /// is pressed, which GPUI's events don't: asked as each press begins, and at each step of a
+    /// stroke for its pressure. A stylus with the pen or the eraser always draws or rubs out,
+    /// where a finger's drag pans unless [`FlowOptions::finger_inks`].
+    pub fn with_pointer(mut self, probe: impl Fn() -> Pointer + 'static) -> Self {
+        self.pointer = Some(Rc::new(probe));
         self
     }
 
@@ -3507,7 +3565,7 @@ impl Flow {
                 }
                 Some(true)
             }
-            PointerMode::Edit if self.tool != Tool::Select && self.drag.is_none() => {
+            PointerMode::Edit if self.drag.is_none() && self.press_marks() => {
                 if event.button != MouseButton::Left {
                     return None;
                 }
@@ -3534,6 +3592,39 @@ impl Flow {
         }
     }
 
+    /// What the press beginning now is made with: the host's word ([`Flow::with_pointer`]),
+    /// else a finger's for a touch and a mouse's for anything else.
+    fn pointer_now(&self, touch: bool) -> Pointer {
+        match &self.pointer {
+            Some(probe) => probe(),
+            None if touch => Pointer::new(PointerKind::Finger),
+            None => Pointer::new(PointerKind::Mouse),
+        }
+    }
+
+    /// Whether a press made with this draws or rubs out: the pen or the eraser while editing,
+    /// and not by a finger unless fingers ink.
+    fn marks_with(&self, kind: PointerKind) -> bool {
+        self.options.pointer_mode == PointerMode::Edit
+            && self.tool != Tool::Select
+            && (kind != PointerKind::Finger || self.options.finger_inks)
+    }
+
+    /// Whether the mouse press beginning now draws or rubs out (a tap's is a touch's).
+    fn press_marks(&self) -> bool {
+        self.marks_with(self.pointer_now(self.shared.touch.get()).kind)
+    }
+
+    /// A point of a stroke at `at`, pressed as hard as the host says.
+    fn ink_point(&self, at: XY, t: f32, pen: &Pen) -> crate::ink::InkPoint {
+        let mut point = crate::ink::InkPoint::at(at.x, at.y, t, pen.width);
+        let force = self.pointer.as_ref().and_then(|probe| probe().force);
+        if let Some(force) = force.filter(|f| f.is_finite() && *f >= 0.) {
+            point.force = force;
+        }
+        point
+    }
+
     /// Begins drawing or rubbing out at this point of the pane, as the tool says.
     fn start_ink(&mut self, pane: XY, cx: &mut Context<Self>) {
         let at = self.viewport.to_flow(pane);
@@ -3542,7 +3633,7 @@ impl Flow {
             Tool::Pen(pen) => {
                 self.drag = Some(Drag::Draw {
                     pen,
-                    points: vec![crate::ink::InkPoint::at(at.x, at.y, 0., pen.width)],
+                    points: vec![self.ink_point(at, 0., &pen)],
                     began: now(cx),
                 });
             }
@@ -4016,6 +4107,24 @@ impl Flow {
             return false;
         }
         let pane = self.shared.pane_point(position);
+        // A stylus with the pen or the eraser draws or rubs out wherever it lands, on a node
+        // too, as a mouse does; a finger does only if fingers ink, and otherwise pans and taps.
+        if self.marks_with(self.pointer_now(true).kind) {
+            *self.shared.press_focus.borrow_mut() = Some(window.focused(cx));
+            window.focus(&self.focus, cx);
+            self.transition = None;
+            self.start_ink(pane, cx);
+            self.touch = Some(TouchPress {
+                node: None,
+                edge: None,
+                start: position,
+                moved: false,
+                hold: None,
+                held: false,
+                ink: true,
+            });
+            return true;
+        }
         // A node drawn as a plain box is touched through the pane.
         let target = match target {
             TouchTarget::Pane if mode == PointerMode::Edit => match self.simple_node_at(pane) {
@@ -4112,6 +4221,7 @@ impl Flow {
             moved: false,
             hold,
             held: false,
+            ink: false,
         });
         true
     }
@@ -4144,6 +4254,17 @@ impl Flow {
         match event.phase {
             TouchPhase::Started => {}
             TouchPhase::Moved => {
+                // A stroke takes every move, the smallest too.
+                if press.ink {
+                    press.moved = true;
+                    let moved = MouseMoveEvent {
+                        position: event.position,
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: Modifiers::default(),
+                    };
+                    self.mouse_move(&moved, cx);
+                    return;
+                }
                 if !press.moved && distance(event.position, press.start) > TOUCH_SLOP {
                     press.moved = true;
                     press.hold = None;
@@ -4164,6 +4285,11 @@ impl Flow {
                     return;
                 };
                 if press.held {
+                    return;
+                }
+                if press.ink {
+                    self.last_tap = None;
+                    self.finish_drag(cx);
                     return;
                 }
                 let clicks = match &self.drag {
@@ -4671,10 +4797,7 @@ impl Flow {
         self.let_go_of_click_connect(cx);
         self.keyboard_on = None;
         let pane = self.shared.pane_point(event.position);
-        if mode == PointerMode::Edit
-            && event.button == MouseButton::Left
-            && self.tool != Tool::Select
-        {
+        if mode == PointerMode::Edit && event.button == MouseButton::Left && self.press_marks() {
             window.focus(&self.focus, cx);
             self.transition = None;
             self.start_ink(pane, cx);
@@ -4949,7 +5072,7 @@ impl Flow {
             Drag::Draw { pen, points, began } => {
                 let t = now(cx).saturating_duration_since(*began).as_secs_f32();
                 if points.len() < crate::ink::MAX_POINTS {
-                    points.push(crate::ink::InkPoint::at(pointer.x, pointer.y, t, pen.width));
+                    points.push(self.ink_point(pointer, t, pen));
                 }
                 self.drag = Some(drag);
                 cx.notify();

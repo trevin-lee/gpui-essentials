@@ -184,6 +184,12 @@ made.
   - A `nodrag` child, such as a button, gets an ordinary tap.
   - GPUI doesn't recognise a two-finger pinch on iOS yet, so the host recognises it natively
     and calls `zoom_by` (or dispatches `PinchEvent`s).
+  - With the pen or the eraser, a touch draws or rubs out wherever it lands. GPUI's events
+    don't say whether a touch is a finger's or a stylus's, so a host that can tell (on iPad,
+    `UITouch.type`) says so with `Flow::with_pointer`, and how hard the stylus presses. The
+    Pencil then always draws and never pans; with `finger_inks: false` (PencilKit's
+    `pencilOnly`) a finger's press is the select tool's whatever the tool, so it pans and
+    taps and never inks. Without a host's word a touch is a finger's, and fingers ink.
 - **Mind maps.** With `layout: Layout::Tree(TreeLayout { .. })` a flow is a mind map. Its
   tree is read from the edges: a node's parent is the source of the first edge into it, so
   a mind map saves and loads as any flow does.
