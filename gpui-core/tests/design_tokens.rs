@@ -52,6 +52,7 @@ fn colours() -> Vec<(&'static str, Vec<Field>)> {
         ("field-on-card", f!(field_on_card)),
         ("field-on-page", f!(field_on_page)),
         ("hover", f!(accent, sidebar_accent)),
+        ("selected", f!(selected)),
         ("overlay-line", f!(overlay_line)),
         ("input-fill", f!(input_fill)),
         ("tile-fill", f!(tile_fill)),
