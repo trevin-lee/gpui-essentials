@@ -51,6 +51,10 @@ pub struct Colors {
     /// What's under the pointer or the current item: usually a translucent wash.
     pub accent: Hsla,
     pub accent_foreground: Hsla,
+    /// The current row of a sidebar or side list, and a lit toolbar icon: `foreground` at 8%, a
+    /// step past `accent` so the current row still shows under the pointer. Text on it is
+    /// `accent_foreground`.
+    pub selected: Hsla,
     /// Deleting, blocked, invalid.
     pub destructive: Hsla,
     /// Done, working.
@@ -199,6 +203,7 @@ impl Colors {
             muted_foreground: c(0x8b8b93),
             accent: ca(0xededef0d),
             accent_foreground: c(0xededef),
+            selected: ca(0xededef14),
             destructive: c(0xe5665b),
             success: c(0x4cc38a),
             border: c(0x28282d),
@@ -279,6 +284,7 @@ impl Colors {
             muted_foreground: c(0x6b6b73),
             accent: ca(0x0000000d),
             accent_foreground: c(0x0f0f11),
+            selected: ca(0x00000014),
             destructive: c(0xc1342a),
             success: c(0x1c8254),
             border: c(0xe4e4e7),

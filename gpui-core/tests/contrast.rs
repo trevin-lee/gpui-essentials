@@ -133,6 +133,12 @@ fn pairs(dark: bool) -> Vec<Pair> {
             TEXT,
         ),
         pair(
+            "accent_foreground on selected over sidebar",
+            |c| c.accent_foreground,
+            vec![|c| c.sidebar, |c| c.selected],
+            TEXT,
+        ),
+        pair(
             "sidebar group label: sidebar_foreground at 70% on sidebar",
             |c| c.sidebar_foreground.opacity(0.7),
             vec![|c| c.sidebar],
