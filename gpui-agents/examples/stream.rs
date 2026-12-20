@@ -333,7 +333,6 @@ fn main() {
             });
         })
         .detach();
-        let _ = window;
     });
 }
 
