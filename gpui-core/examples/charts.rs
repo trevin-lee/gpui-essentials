@@ -244,14 +244,14 @@ fn main() {
                 show: shot.is_none(),
                 ..Default::default()
             };
-            let (window, _) = gpui_core::open_window(options, cx, |_, cx| cx.new(|_| Charts))
-                .expect("the window");
+            let opened = gpui_core::open_window(options, cx, |_, cx| cx.new(|_| Charts));
             if shot.is_none() {
                 cx.activate(true);
             }
-            #[cfg(feature = "shots")]
-            if let Some(path) = shot.clone() {
-                cx.spawn(async move |cx| {
+            cx.spawn(async move |cx| {
+                let (window, _) = opened.await.expect("the window");
+                #[cfg(feature = "shots")]
+                if let Some(path) = shot {
                     for _ in 0..3 {
                         let _ = cx.update_window(window, |_, window, cx| {
                             window.refresh();
@@ -274,9 +274,9 @@ fn main() {
                         }
                         cx.quit();
                     });
-                })
-                .detach();
-            }
-            let _ = window;
+                }
+                let _ = (window, cx);
+            })
+            .detach();
         });
 }

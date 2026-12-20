@@ -66,15 +66,19 @@ pub fn run<V: Render>(
                 show: !shooting,
                 ..Default::default()
             };
-            let (window, _) = gpui_core::open_window(options, cx, build).expect("the window");
+            let opened = gpui_core::open_window(options, cx, build);
             if !shooting {
                 cx.activate(true);
             }
-            #[cfg(feature = "shots")]
-            if let Some(path) = args.shot.clone() {
-                shots::shot(window, path, script(&args.scene), cx);
-            }
-            let _ = (window, &script);
+            cx.spawn(async move |cx| {
+                let (window, _) = opened.await.expect("the window");
+                #[cfg(feature = "shots")]
+                if let Some(path) = args.shot.clone() {
+                    cx.update(|cx| shots::shot(window, path, script(&args.scene), cx));
+                }
+                let _ = (window, &script, cx);
+            })
+            .detach();
         });
 }
 

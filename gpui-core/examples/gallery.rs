@@ -722,7 +722,7 @@ fn main() {
                 ..Default::default()
             };
             let shot = args.shot.is_some();
-            let (window, _) = gpui_core::open_window(options, cx, |window, cx| {
+            let opened = gpui_core::open_window(options, cx, move |window, cx| {
                 let name = cx.new(|cx| InputState::new(window, cx).placeholder("Your name"));
                 let note = cx.new(|cx| {
                     InputState::textarea(window, cx)
@@ -762,14 +762,14 @@ fn main() {
                     sidebar: true,
                     vault: Some("v2".into()),
                 })
-            })
-            .expect("the window");
+            });
             if args.shot.is_none() {
                 cx.activate(true);
             }
-            #[cfg(feature = "shots")]
-            if let Some(path) = args.shot.clone() {
-                cx.spawn(async move |cx| {
+            cx.spawn(async move |cx| {
+                let (window, _) = opened.await.expect("the window");
+                #[cfg(feature = "shots")]
+                if let Some(path) = args.shot {
                     for _ in 0..3 {
                         let _ = cx.update_window(window, |_, window, cx| {
                             window.refresh();
@@ -792,9 +792,9 @@ fn main() {
                         }
                         cx.quit();
                     });
-                })
-                .detach();
-            }
-            let _ = window;
+                }
+                let _ = (window, cx);
+            })
+            .detach();
         });
 }

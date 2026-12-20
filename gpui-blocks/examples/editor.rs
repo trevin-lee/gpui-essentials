@@ -424,21 +424,26 @@ fn main() {
                 ..Default::default()
             };
             let file = args.file.clone();
-            let (window, root) = gpui_core::open_window(options, cx, move |window, cx| {
+            let opened = gpui_core::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| Root::new(&source, file, window, cx))
+            });
+            cx.spawn(async move |cx| {
+                let (window, root) = opened.await.expect("the window");
+                cx.update(|cx| {
+                    if !quiet {
+                        cx.activate(true);
+                    }
+                    if args.bench {
+                        bench(window, root.clone(), cx);
+                    }
+                    #[cfg(feature = "shots")]
+                    if let Some(path) = args.shot.clone() {
+                        shot(window, root.clone(), path, args.scene.clone(), cx);
+                    }
+                    let _ = root;
+                });
             })
-            .expect("the window");
-            if !quiet {
-                cx.activate(true);
-            }
-            if args.bench {
-                bench(window, root.clone(), cx);
-            }
-            #[cfg(feature = "shots")]
-            if let Some(path) = args.shot.clone() {
-                shot(window, root.clone(), path, args.scene.clone(), cx);
-            }
-            let _ = root;
+            .detach();
         });
 }
 

@@ -36,7 +36,7 @@
 //!         editor.update(cx, |editor, cx| editor.focus(window, cx));
 //!         editor
 //!     })
-//!     .unwrap();
+//!     .detach_and_log_err(cx);
 //! });
 //! ```
 

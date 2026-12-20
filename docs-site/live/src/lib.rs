@@ -269,9 +269,12 @@ pub fn start(dark: bool) {
         .with_assets(Icons)
         .run(move |cx| {
             setup(cx, dark);
-            open_window(WindowOptions::default(), cx, |window, cx| {
+            let opened = open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| Playground::new(window, cx))
+            });
+            cx.spawn(async move |_| {
+                opened.await.expect("the page's window opens");
             })
-            .expect("the page's window opens");
+            .detach();
         });
 }

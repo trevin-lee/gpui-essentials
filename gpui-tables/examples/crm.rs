@@ -592,24 +592,29 @@ fn main() {
                 show: args.shot.is_none(),
                 ..Default::default()
             };
-            let (window, crm) = gpui_core::open_window(options, cx, {
+            let opened = gpui_core::open_window(options, cx, {
                 let host = host.clone();
                 move |_, cx| cx.new(|cx| Crm::new(host, cx))
-            })
-            .expect("the window");
-            *host.crm.borrow_mut() = Some(crm.downgrade());
-            if args.shot.is_none() {
-                cx.activate(true);
-                let table = crm.read(cx).table();
-                let _ = cx.update_window(window, |_, window, cx| {
-                    table.focus_handle(cx).focus(window, cx)
+            });
+            cx.spawn(async move |cx| {
+                let (window, crm) = opened.await.expect("the window");
+                cx.update(|cx| {
+                    *host.crm.borrow_mut() = Some(crm.downgrade());
+                    if args.shot.is_none() {
+                        cx.activate(true);
+                        let table = crm.read(cx).table();
+                        let _ = cx.update_window(window, |_, window, cx| {
+                            table.focus_handle(cx).focus(window, cx)
+                        });
+                    }
+                    #[cfg(feature = "shots")]
+                    if let Some(path) = args.shot.clone() {
+                        shots::shot(window, crm.clone(), path, args.scene.clone(), cx);
+                    }
+                    let _ = (window, crm, &args.scene);
                 });
-            }
-            #[cfg(feature = "shots")]
-            if let Some(path) = args.shot.clone() {
-                shots::shot(window, crm.clone(), path, args.scene.clone(), cx);
-            }
-            let _ = (window, crm, &args.scene);
+            })
+            .detach();
         });
 }
 

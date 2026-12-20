@@ -250,7 +250,7 @@ fn main() {
                     slide: 0,
                 })
             })
-            .expect("the window");
+            .detach_and_log_err(cx);
             cx.activate(true);
         });
 }

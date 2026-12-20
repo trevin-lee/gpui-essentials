@@ -437,18 +437,23 @@ fn main() {
             show: !offscreen,
             ..Default::default()
         };
-        let (window, root) = gpui_core::open_window(options, cx, |window, cx| {
+        let opened = gpui_core::open_window(options, cx, move |window, cx| {
             cx.new(|cx| Gallery::new(offscreen, window, cx))
+        });
+        cx.spawn(async move |cx| {
+            let (window, root) = opened.await.expect("the window");
+            cx.update(|cx| {
+                if !offscreen {
+                    cx.activate(true);
+                }
+                #[cfg(feature = "shots")]
+                if let Some(dir) = shots.clone() {
+                    shots::run(window, root.clone(), dir, cx);
+                }
+                let _ = (window, root);
+            });
         })
-        .expect("the window");
-        if !offscreen {
-            cx.activate(true);
-        }
-        #[cfg(feature = "shots")]
-        if let Some(dir) = shots.clone() {
-            shots::run(window, root.clone(), dir, cx);
-        }
-        let _ = (window, root);
+        .detach();
     });
 }
 
