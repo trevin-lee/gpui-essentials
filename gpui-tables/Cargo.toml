@@ -23,7 +23,7 @@ uuid = { version = "1", features = ["v4"] }
 # Counting a doc icon's grapheme clusters (an emoji icon is one).
 unicode-segmentation = "1.12"
 # The views (the gpui feature): GPUI under its own name, pinned exactly in the workspace
-# (gpui-pre 0.3.12), and gpui-core for the theme, Press and icons.
+# (gpui 0.3.0), and gpui-core for the theme, Press and icons.
 gpui = { workspace = true, optional = true }
 gpui-core = { path = "../gpui-core", optional = true }
 # The table's row drag: sources, a target, the preview, touch and Escape.
@@ -32,7 +32,7 @@ gpui-dnd = { path = "../gpui-dnd", optional = true }
 chrono = { version = "0.4.45", default-features = false, features = ["std"], optional = true }
 # Only for the shots feature: the macOS platform with its test support (offscreen rendering)
 # on, and GPUI's version of the image crate to save the picture.
-gpui-pre-macos = { workspace = true, features = ["test-support"], optional = true }
+gpui_platform_macos = { workspace = true, features = ["test-support"], optional = true }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 
 # The host's default clock in a browser, where wasm32's std::time panics: the version GPUI's
@@ -50,7 +50,7 @@ gpui = ["dep:gpui", "dep:gpui-core", "dep:gpui-dnd", "dep:chrono"]
 # test-support,gpui/bench-support` on Linux. The tests that lay text out with Core Text stay Mac-only.
 test-support = ["gpui", "gpui/test-support", "gpui-core/test-support"]
 # Pictures of the crm example's window rendered offscreen (`--shot`), for the README.
-shots = ["gpui", "gpui/test-support", "dep:gpui-pre-macos", "dep:image"]
+shots = ["gpui", "gpui/test-support", "dep:gpui_platform_macos", "dep:image"]
 
 [[example]]
 name = "crm"
@@ -63,9 +63,9 @@ required-features = ["gpui"]
 gpui = { workspace = true, features = ["test-support", "bench-support"] }
 gpui-core = { path = "../gpui-core", features = ["test-support"] }
 # The example's window: GPUI's platform for this OS. Without font-kit, macOS draws no text.
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit"] }
+gpui_platform = { workspace = true, features = ["font-kit"] }
 # Shaders compiled when a window opens, so tests and the example build without Xcode's separate
 # Metal Toolchain. Only here: what apps ship stays on precompiled shaders.
-gpui-pre-macos = { workspace = true, features = ["runtime_shaders"] }
+gpui_platform_macos = { workspace = true, features = ["runtime_shaders"] }
 # The overflow test lays text out with Core Text, as on screen.
-gpui-pre-apple = { workspace = true, features = ["font-kit", "runtime_shaders"] }
+gpui_platform_apple = { workspace = true, features = ["font-kit", "runtime_shaders"] }

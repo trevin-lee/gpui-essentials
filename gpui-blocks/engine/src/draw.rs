@@ -403,13 +403,6 @@ pub(crate) struct TextLeafState {
     cache: LayoutCache,
 }
 
-impl IntoElement for TextLeaf {
-    type Element = Self;
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for TextLeaf {
     type RequestLayoutState = TextLeafState;
     type PrepaintState = Option<Rc<ParagraphLayout>>;

@@ -454,11 +454,10 @@ Depend on GPUI under its own name, at the same version as this crate:
 
 ```toml
 [dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.12" }
+gpui = "=0.3.0"
 gpui-core = { git = "https://github.com/trevin-lee/gpui-essentials", rev = "<a commit>" }
-# The app's window. Without `font-kit`, GPUI draws no text on macOS (GPUI Kit turned it on
-# for you).
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit"] }
+# The app's window. Without `font-kit`, GPUI draws no text on macOS.
+gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
 ```
 
 ```rust
@@ -476,7 +475,7 @@ impl Render for Hello {
 fn run(cx: &mut App) {
     gpui_core::init(cx);
     Theme::set(Theme::dark(), cx);
-    gpui_core::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Hello)).unwrap();
+    gpui_core::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Hello)).detach_and_log_err(cx);
 }
 ```
 

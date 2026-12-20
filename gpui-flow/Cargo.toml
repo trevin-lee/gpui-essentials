@@ -17,7 +17,7 @@ name = "gpui_flow"
 
 
 [dependencies]
-# GPUI under its own name, pinned exactly in the workspace (gpui-pre 0.3.12), and gpui-core for
+# GPUI under its own name, pinned exactly in the workspace (gpui 0.3.0), and gpui-core for
 # the theme the flow takes its colours from.
 gpui = { workspace = true }
 gpui-core = { path = "../gpui-core" }
@@ -34,7 +34,7 @@ foldhash = "0.2"
 resvg = { version = "0.46", optional = true }
 # Only for the shots feature: the macOS platform with its test support (offscreen rendering)
 # on, and GPUI's version of the image crate to save the picture.
-gpui-pre-macos = { workspace = true, features = ["test-support"], optional = true }
+gpui_platform_macos = { workspace = true, features = ["test-support"], optional = true }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 
 # GPUI's Instant and the clock in a browser, where wasm32 has no std::time: the version GPUI's
@@ -46,7 +46,7 @@ web-time = "1.1.0"
 # PNG export (`export::svg_to_png`), through resvg.
 png = ["dep:resvg"]
 # Pictures of the example's window rendered offscreen (`--shot`), as the editor's.
-shots = ["gpui/test-support", "dep:gpui-pre-macos", "dep:image"]
+shots = ["gpui/test-support", "dep:gpui_platform_macos", "dep:image"]
 
 [[example]]
 name = "flow"
@@ -60,11 +60,11 @@ harness = false
 # bench-support: the overflow test reads the drawn scene.
 gpui = { workspace = true, features = ["test-support", "bench-support"] }
 # The overflow test lays text out with Core Text, as on screen.
-gpui-pre-apple = { workspace = true, features = ["font-kit"] }
+gpui_platform_apple = { workspace = true, features = ["font-kit"] }
 # The example's window: GPUI's platform for this OS. Without font-kit, macOS draws no text.
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit"] }
+gpui_platform = { workspace = true, features = ["font-kit"] }
 # Its shaders compiled when the window opens, so tests and the example build without Xcode's
 # separate Metal Toolchain. Only here: what apps ship stays on precompiled shaders.
-gpui-pre-macos = { workspace = true, features = ["runtime_shaders"] }
+gpui_platform_macos = { workspace = true, features = ["runtime_shaders"] }
 # The scale benchmark times frames in the thread's CPU time.
 libc = "0.2"

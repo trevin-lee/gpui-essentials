@@ -1,8 +1,7 @@
 //! Components for GPUI apps on macOS and iOS, drawn in the host's theme.
 //!
-//! GPUI itself is the `gpui` crate (published as `gpui-pre`); depend on it under that name,
-//! at the same version as this crate, and use it directly. This crate adds the theme, the
-//! window's [`Root`] and the components.
+//! GPUI itself is Zed's `gpui` crate; depend on it at the same version as this crate, and use
+//! it directly. This crate adds the theme, the window's [`Root`] and the components.
 //!
 //! ```no_run
 //! use gpui::*;
@@ -19,7 +18,7 @@
 //! fn run(cx: &mut App) {
 //!     gpui_core::init(cx);
 //!     Theme::set(Theme::dark(), cx);
-//!     open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Hello)).unwrap();
+//!     open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Hello)).detach_and_log_err(cx);
 //! }
 //! ```
 //!
@@ -170,8 +169,10 @@ pub use toast::{TOAST_DURATION, TOAST_DURATION_LONG, Toast, ToastKind};
 pub use toggle::{Toggle, ToggleGroup, ToggleVariant};
 pub use tooltip::Tooltip;
 
+use std::{cell::RefCell, rc::Rc};
+
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Entity, Focusable, Render, Window, WindowOptions,
+    AnyWindowHandle, App, AppContext as _, Entity, Focusable, Render, Task, Window, WindowOptions,
 };
 
 /// Sets the crate up: the default theme if the host has set none, and the key bindings.
@@ -227,24 +228,18 @@ impl gpui::Global for Initialized {}
 
 /// Opens a window with `build`'s view inside a [`Root`], and returns the window and the view.
 ///
+/// GPUI opens windows asynchronously, so this returns a task: await it in a spawned task, or
+/// `detach_and_log_err` it when nothing needs the window afterwards.
+///
 /// The Root takes the window's first focus, so a key binding in the view's own key context
 /// does nothing until something inside the view has the focus: a view with key bindings of its
 /// own (a ⌘K palette, say) wants [`open_window_focusing`].
 pub fn open_window<V: Render>(
     options: WindowOptions,
     cx: &mut App,
-    build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
-) -> gpui::Result<(AnyWindowHandle, Entity<V>)> {
-    let mut built = None;
-    let window = cx.open_window(options, |window, cx| {
-        let view = build(window, cx);
-        built = Some(view.clone());
-        cx.new(|cx| Root::new(view, window, cx))
-    })?;
-    Ok((
-        window.into(),
-        built.expect("open_window ran its build closure"),
-    ))
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) -> Task<gpui::Result<(AnyWindowHandle, Entity<V>)>> {
+    open_in_root(options, cx, build, Root::new)
 }
 
 /// Opens a window with `build`'s view inside a [`Root`], as [`open_window`] does, with the
@@ -253,16 +248,31 @@ pub fn open_window<V: Render>(
 pub fn open_window_focusing<V: Render + Focusable>(
     options: WindowOptions,
     cx: &mut App,
-    build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
-) -> gpui::Result<(AnyWindowHandle, Entity<V>)> {
-    let mut built = None;
-    let window = cx.open_window(options, |window, cx| {
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) -> Task<gpui::Result<(AnyWindowHandle, Entity<V>)>> {
+    open_in_root(options, cx, build, Root::focusing)
+}
+
+/// Opens a window with `build`'s view inside a Root made by `root`.
+fn open_in_root<V: Render>(
+    options: WindowOptions,
+    cx: &mut App,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+    root: fn(Entity<V>, &mut Window, &mut gpui::Context<Root>) -> Root,
+) -> Task<gpui::Result<(AnyWindowHandle, Entity<V>)>> {
+    let built = Rc::new(RefCell::new(None));
+    let slot = built.clone();
+    let window = cx.open_window(options, move |window, cx| {
         let view = build(window, cx);
-        built = Some(view.clone());
-        cx.new(|cx| Root::focusing(view, window, cx))
-    })?;
-    Ok((
-        window.into(),
-        built.expect("open_window_focusing ran its build closure"),
-    ))
+        *slot.borrow_mut() = Some(view.clone());
+        cx.new(|cx| root(view, window, cx))
+    });
+    cx.foreground_executor().spawn(async move {
+        let window = window.await?;
+        let view = built.borrow_mut().take();
+        Ok((
+            window.into(),
+            view.expect("open_window ran its build closure"),
+        ))
+    })
 }

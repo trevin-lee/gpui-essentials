@@ -36,7 +36,7 @@ fn app() -> TestAppContext {
     TestAppContext::build_with_text_system(
         TestDispatcher::new(0),
         None,
-        Arc::new(gpui_apple::AppleTextSystem::new()),
+        Arc::new(gpui_platform_apple::AppleTextSystem::new()),
     )
 }
 

@@ -259,14 +259,6 @@ impl ParentElement for Scroller {
     }
 }
 
-impl IntoElement for Scroller {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 /// A scroll as a scroller heard it on the way in: its offset then, and its part.
 type Seen = (Point<Pixels>, Point<Pixels>);
 

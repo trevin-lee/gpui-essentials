@@ -16,14 +16,14 @@ publish = false
 name = "gpui_dnd"
 
 [dependencies]
-# GPUI under its own name, pinned exactly in the workspace (gpui-pre 0.3.12), and gpui-core for
+# GPUI under its own name, pinned exactly in the workspace (gpui 0.3.0), and gpui-core for
 # the theme the previews and drop indicators take their colours from.
 gpui = { workspace = true }
 gpui-core = { path = "../gpui-core" }
 
 # Only for the shots feature: the macOS platform with its test support (offscreen rendering)
 # on, and GPUI's version of the image crate to save the picture.
-gpui-pre-macos = { workspace = true, features = ["test-support"], optional = true }
+gpui_platform_macos = { workspace = true, features = ["test-support"], optional = true }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 
 # GPUI's Instant in a browser, where wasm32 has no std::time::Instant: the version GPUI's own
@@ -35,7 +35,7 @@ web-time = "1.1.0"
 # GPUI's test support (a headless window, simulated input), for hosts' tests.
 test-support = ["gpui/test-support"]
 # Pictures of the examples' windows rendered offscreen (`--shot out.png --scene <name>`).
-shots = ["gpui/test-support", "dep:gpui-pre-macos", "dep:image"]
+shots = ["gpui/test-support", "dep:gpui_platform_macos", "dep:image"]
 
 [[example]]
 name = "kanban"
@@ -52,8 +52,8 @@ name = "custom_preview"
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 # The examples' window: GPUI's platform for this OS. Without font-kit, macOS draws no text.
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit"] }
+gpui_platform = { workspace = true, features = ["font-kit"] }
 # Its shaders compiled when the window opens, so the examples build without Xcode's separate
 # Metal Toolchain.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-gpui-pre-macos = { workspace = true, features = ["runtime_shaders"] }
+gpui_platform_macos = { workspace = true, features = ["runtime_shaders"] }

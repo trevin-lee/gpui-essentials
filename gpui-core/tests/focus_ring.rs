@@ -77,7 +77,7 @@ fn shadows(vcx: &mut VisualTestContext) -> Vec<(bool, Bounds<Pixels>, Bounds<Pix
             .rendered_scene()
             .shadows
             .iter()
-            .map(|sh| (sh.inset != 0, pt(sh.bounds), pt(sh.element_bounds)))
+            .map(|sh| (sh.inset.as_bool(), pt(sh.bounds), pt(sh.bounds)))
             .collect()
     })
 }

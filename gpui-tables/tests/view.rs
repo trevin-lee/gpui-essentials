@@ -1065,7 +1065,9 @@ fn glyphs(cx: &mut VisualTestContext, within: Bounds<Pixels>) -> Vec<(Bounds<Pix
             .quads
             .iter()
             .filter(|q| q.background.as_solid() == Some(popover))
-            .filter(|q| to_px(q.bounds).contains(&within.center()))
+            // GPUI draws a rounded box as pieces with its bounds, each clipped to part of it;
+            // the piece over `within` is the one the glyphs sit on.
+            .filter(|q| to_px(q.content_mask.bounds).contains(&within.center()))
             .map(|q| q.order)
             .max()
             .expect("a popover is open");
@@ -1080,7 +1082,8 @@ fn glyphs(cx: &mut VisualTestContext, within: Bounds<Pixels>) -> Vec<(Bounds<Pix
                     .map(|g| (g.order, g.bounds, g.color)),
             )
             .map(|(order, b, color)| (order, to_px(b), color))
-            .filter(|(order, b, _)| *order > over && within.contains(&b.center()))
+            // A glyph can share the draw order of the fill it's drawn over.
+            .filter(|(order, b, _)| *order >= over && within.contains(&b.center()))
             .map(|(_, b, color)| (b, color))
             .collect()
     })
@@ -1159,7 +1162,7 @@ fn checks_lead_the_labels_in_menus_and_pickers() {
     let mut cx = TestAppContext::build_with_text_system(
         TestDispatcher::new(0),
         None,
-        std::sync::Arc::new(gpui_apple::AppleTextSystem::new()),
+        std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new()),
     );
     let host = TestHost::new();
     let (table, cx) = open_people(&mut cx, &host);

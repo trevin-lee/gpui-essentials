@@ -752,7 +752,7 @@ fn build_path(
     start: Point<Pixels>,
     segments: &[CurveSegment],
     base: Option<&[CurveSegment]>,
-) -> Option<Path<Pixels>> {
+) -> Option<Path> {
     builder.move_to(start);
     for s in segments {
         builder.cubic_bezier_to(s.to, s.c1, s.c2);
@@ -1283,7 +1283,7 @@ impl Marks {
 /// Something painted in the plot, in order.
 enum Paint {
     Quad(PaintQuad),
-    Path(Path<Pixels>, Background),
+    Path(Path, Background),
 }
 
 /// A chart with axes, ready to draw.

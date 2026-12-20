@@ -173,14 +173,6 @@ pub(crate) struct Zone {
     pub(crate) stamp: u64,
 }
 
-impl IntoElement for AutoScrollArea {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for AutoScrollArea {
     type RequestLayoutState = AnyElement;
     type PrepaintState = ();

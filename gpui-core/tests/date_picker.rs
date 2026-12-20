@@ -1,6 +1,8 @@
 //! DatePicker: Enter or a press opens the month, the arrows move through it, Enter picks; a
 //! range takes two picks in either order; Escape and a press outside close it.
 
+mod pieces;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -237,9 +239,7 @@ fn touch_days_are_44_points_and_marked_days_have_dots(cx: &mut TestAppContext) {
         window.refresh();
         window.draw(cx).clear(cx);
         let s = window.scale_factor();
-        window
-            .rendered_scene()
-            .quads
+        crate::pieces::whole(&window.rendered_scene().quads)
             .iter()
             .filter(|q| {
                 let w = q.bounds.size.width.as_f32() / s;

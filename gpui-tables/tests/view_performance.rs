@@ -195,7 +195,7 @@ fn ten_thousand_rows_draw_and_scroll_without_dropping_frames() {
         let mut app = TestAppContext::build_with_text_system(
             TestDispatcher::new(run),
             None,
-            Arc::new(gpui_apple::AppleTextSystem::new()),
+            Arc::new(gpui_platform_apple::AppleTextSystem::new()),
         );
         setup(&mut app);
         let host = TestHost::new();
@@ -304,7 +304,7 @@ fn ten_thousand_cards_draw_and_scroll_without_dropping_frames() {
         let mut app = TestAppContext::build_with_text_system(
             TestDispatcher::new(run),
             None,
-            Arc::new(gpui_apple::AppleTextSystem::new()),
+            Arc::new(gpui_platform_apple::AppleTextSystem::new()),
         );
         setup(&mut app);
         let host = TestHost::new();
@@ -396,7 +396,7 @@ fn ten_thousand_lines_draw_and_scroll_without_dropping_frames() {
         let mut app = TestAppContext::build_with_text_system(
             TestDispatcher::new(run),
             None,
-            Arc::new(gpui_apple::AppleTextSystem::new()),
+            Arc::new(gpui_platform_apple::AppleTextSystem::new()),
         );
         setup(&mut app);
         let host = TestHost::new();
@@ -473,7 +473,7 @@ fn ten_thousand_rows_regroup_as_a_value_changes() {
     let mut app = TestAppContext::build_with_text_system(
         TestDispatcher::new(0),
         None,
-        Arc::new(gpui_apple::AppleTextSystem::new()),
+        Arc::new(gpui_platform_apple::AppleTextSystem::new()),
     );
     setup(&mut app);
     let host = TestHost::new();
@@ -575,7 +575,7 @@ fn ten_thousand_rows_searched_a_key_at_a_time() {
         let mut app = TestAppContext::build_with_text_system(
             TestDispatcher::new(run),
             None,
-            Arc::new(gpui_apple::AppleTextSystem::new()),
+            Arc::new(gpui_platform_apple::AppleTextSystem::new()),
         );
         setup(&mut app);
         let host = TestHost::new();

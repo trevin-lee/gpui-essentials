@@ -26,9 +26,9 @@ gpui-core = { path = "../../gpui-core", features = ["shots"] }
 # The components, their variants and their demos.
 docs-site-registry = { path = "../registry" }
 # GPUI, at the version the crates pin in their workspace, under the name their macros use.
-gpui = { package = "gpui-pre", version = "=0.3.12" }
+gpui = { version = "=0.3.0" }
 # GPUI's platform for macOS. Without font-kit, macOS draws no text.
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit"] }
+gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
 anyhow = "1"
 # The rendered picture (GPUI's image type), cropped and scaled.
 image = { version = "0.25", default-features = false, features = ["png"] }

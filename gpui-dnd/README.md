@@ -16,7 +16,7 @@ workspace's other crates would need to move their own drag code onto it.
 ## Install
 
 From this repository, at a revision. It pins GPUI exactly, as the workspace's other crates do,
-so your app must use the same GPUI (gpui-pre 0.3.12).
+so your app must use the same GPUI (gpui 0.3.0).
 
 ```toml
 [dependencies]

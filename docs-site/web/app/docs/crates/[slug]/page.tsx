@@ -68,7 +68,7 @@ export default async function CratePage({ params }: Props) {
           title="Cargo.toml"
           className="my-4"
           code={`[dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.12" }
+gpui = "=0.3.0"
 gpui-core = { git = "${repo}", rev = "<rev>" }
 ${c.name} = { git = "${repo}", rev = "<rev>" }`}
         />

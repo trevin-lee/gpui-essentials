@@ -92,7 +92,7 @@ fn a_long_rust_file_types_and_scrolls_within_a_frame() {
     let mut cx = TestAppContext::build_with_text_system(
         TestDispatcher::new(0),
         None,
-        Arc::new(gpui_apple::AppleTextSystem::new()),
+        Arc::new(gpui_platform_apple::AppleTextSystem::new()),
     );
     let text = rust_file(5_000);
     let lines = text.lines().count();

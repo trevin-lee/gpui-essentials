@@ -163,8 +163,8 @@ fn group_shadows(h: &Entity<Host>, vcx: &mut VisualTestContext) -> usize {
             .iter()
             .filter(|s| {
                 // The ring: an inset shadow on a box three points outside the group.
-                let b = s.element_bounds;
-                s.inset != 0
+                let b = s.bounds;
+                s.inset.as_bool()
                     && (b.origin.x.as_f32() / scale - (group.left().as_f32() - 3.)).abs() < 1.
                     && (b.size.width.as_f32() / scale - (group.size.width.as_f32() + 6.)).abs() < 1.
             })
@@ -210,7 +210,7 @@ fn a_narrow_space_keeps_everything_inside() {
         let mut cx = TestAppContext::build_with_text_system(
             gpui::TestDispatcher::new(0),
             None,
-            std::sync::Arc::new(gpui_apple::AppleTextSystem::new()),
+            std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new()),
         );
         let (h, vcx) = open(&mut cx, Setup { width, ..PLAIN });
         let id = site_id(&h, vcx);

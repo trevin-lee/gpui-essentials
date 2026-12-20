@@ -34,7 +34,7 @@
 //!     gpui_core::open_window(WindowOptions::default(), cx, |_, cx| {
 //!         cx.new(|cx| TableView::new(Rc::new(Host), database, rows, cx))
 //!     })
-//!     .unwrap();
+//!     .detach_and_log_err(cx);
 //! }
 //! ```
 

@@ -43,11 +43,11 @@ export default function Introduction() {
         title="Cargo.toml"
         className="my-4"
         code={`[dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.12" }
+gpui = "=0.3.0"
 gpui-core = { git = "${repo}", rev = "<rev>" }
 
 # The app's window. Without \`font-kit\`, GPUI draws no text on macOS.
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit"] }`}
+gpui_platform = { version = "=0.3.0", features = ["font-kit"] }`}
       />
       <p className={p}>Or copy a component into your crate with the CLI:</p>
       <CodeBlock

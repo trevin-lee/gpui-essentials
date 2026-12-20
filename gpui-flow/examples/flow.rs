@@ -958,34 +958,40 @@ fn main() {
             },
             ..Default::default()
         };
-        let (window, root) =
-            gpui_core::open_window(options, cx, {
-                let args = &args;
-                move |_, cx| cx.new(|cx| Root::new(args, cx))
-            })
-            .expect("the window");
-        if args.shot.is_none() {
-            cx.activate(true);
-            let flow = root.read(cx).flow.clone();
-            let _ = cx.update_window(window, |_, window, cx| {
-                flow.focus_handle(cx).focus(window, cx)
+        // Shared with the window's view, which GPUI builds once the window opens.
+        let args = std::rc::Rc::new(args);
+        let opened = gpui_core::open_window(options, cx, {
+            let args = args.clone();
+            move |_, cx| cx.new(|cx| Root::new(&args, cx))
+        });
+        cx.spawn(async move |cx| {
+            let (window, root) = opened.await.expect("the window");
+            cx.update(|cx| {
+                if args.shot.is_none() {
+                    cx.activate(true);
+                    let flow = root.read(cx).flow.clone();
+                    let _ = cx.update_window(window, |_, window, cx| {
+                        flow.focus_handle(cx).focus(window, cx)
+                    });
+                }
+                if args.bench {
+                    // A window that's covered or on a locked screen gets no frames at all;
+                    // don't wait for them for ever.
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(std::time::Duration::from_secs(30)).await;
+                        eprintln!("the window wasn't drawn often enough to measure: is it covered, or the screen locked?");
+                        cx.update(|cx| cx.quit());
+                    })
+                    .detach();
+                }
+                #[cfg(feature = "shots")]
+                if let Some(path) = args.shot.clone() {
+                    shots::shot(window, root.clone(), path, args.scene.clone(), cx);
+                }
+                let _ = (window, root, &args.scene);
             });
-        }
-        if args.bench {
-            // A window that's covered or on a locked screen gets no frames at all; don't wait
-            // for them for ever.
-            cx.spawn(async move |cx| {
-                cx.background_executor().timer(std::time::Duration::from_secs(30)).await;
-                eprintln!("the window wasn't drawn often enough to measure: is it covered, or the screen locked?");
-                cx.update(|cx| cx.quit());
-            })
-            .detach();
-        }
-        #[cfg(feature = "shots")]
-        if let Some(path) = args.shot.clone() {
-            shots::shot(window, root.clone(), path, args.scene.clone(), cx);
-        }
-        let _ = (window, root, &args.scene);
+        })
+        .detach();
     });
 }
 

@@ -1,24 +1,24 @@
 # gpui-core plan
 
 gpui-core is a GPUI component crate. It replaced GPUI Kit (`gpui-kit`, Longbridge, Apache-2.0)
-in this workspace's crates, written from scratch. GPUI itself is `gpui-pre =0.3.12`, the
+in this workspace's crates, written from scratch. GPUI itself is Zed's `gpui =0.3.0`, the
 snapshot of Zed's GPUI that `gpui-kit =0.9.1` pins, so a host still linking the kit links the
 same GPUI and can use both side by side while it moves over (setting both themes meanwhile).
 
 ## How the crate is shaped
 
-- **No facade.** gpui-pre's derive and test macros (`#[derive(IntoElement)]`, `actions!`,
+- **No facade.** GPUI's derive and test macros (`#[derive(IntoElement)]`, `actions!`,
   `#[gpui::test]`) emit `gpui::…` paths. They rewrite those paths only when the calling crate
   depends on a crate named exactly `gpui-kit`, because that name is hard-coded in
-  gpui-pre-macros. A gpui-core facade therefore can't make them resolve. Consumers depend on GPUI
-  directly as `gpui = { package = "gpui-pre" }` (a workspace dependency), as Zed's own crates
+  gpui-macros. A gpui-core facade therefore can't make them resolve. Consumers depend on GPUI
+  directly as `gpui` (a workspace dependency), as Zed's own crates
   do, and on gpui-core for components. Moving from the kit is mechanical:
   - `gpui_kit::*` becomes `gpui::*`;
   - `gpui_kit::component::X` becomes `gpui_core::X`;
   - `#[gpui_kit::test]` becomes `#[gpui::test]`;
   - `gpui_kit::init` becomes `gpui_core::init`;
   - `gpui_kit::application()` becomes `gpui_platform::application()`.
-- **iOS as well as macOS.** GPUI has an iOS backend (`gpui-pre-ios` 0.3.12), and a host may
+- **iOS as well as macOS.** GPUI has an iOS backend (`gpui_platform_ios` 0.3.0), and a host may
   run the same components on iPhone and iPad. So:
   - gpui-core depends on `gpui` only, never on a platform crate or a macOS-only API;
   - nothing works by hover alone (tooltips have a press-and-hold or focus path);

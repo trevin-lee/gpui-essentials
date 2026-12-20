@@ -102,14 +102,6 @@ impl DndProvider {
     }
 }
 
-impl IntoElement for DndProvider {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for DndProvider {
     type RequestLayoutState = AnyElement;
     /// Whether it's the window's active provider, the one that works.
@@ -506,14 +498,6 @@ struct Floating {
     child: AnyElement,
     origin: Point<Pixels>,
     space: Size<AvailableSpace>,
-}
-
-impl IntoElement for Floating {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for Floating {

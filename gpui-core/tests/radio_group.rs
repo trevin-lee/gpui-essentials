@@ -274,7 +274,7 @@ fn a_long_label_wraps_inside_a_narrow_box() {
     let mut cx = TestAppContext::build_with_text_system(
         gpui::TestDispatcher::new(0),
         None,
-        std::sync::Arc::new(gpui_apple::AppleTextSystem::new()),
+        std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new()),
     );
     let (_, vcx) = open(
         &mut cx,

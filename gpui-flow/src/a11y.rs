@@ -1,8 +1,8 @@
 //! What GPUI's elements can't yet say to assistive technology on their own: a live region.
 
 use gpui::{
-    App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement, LayoutId,
-    Pixels, Window, accesskit,
+    App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId, Pixels, Window,
+    accesskit,
 };
 
 /// An element whose name assistive technology reads out each time it changes, without the
@@ -16,14 +16,6 @@ pub(crate) struct Live<E> {
 impl<E: Element> Live<E> {
     pub(crate) fn new(inner: E) -> Self {
         Self { inner }
-    }
-}
-
-impl<E: Element> IntoElement for Live<E> {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
     }
 }
 

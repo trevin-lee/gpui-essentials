@@ -169,71 +169,84 @@ fn main() {
             (false, true) => &[LIGHT],
             (false, false) => &[DARK],
         };
-        for &look in looks {
-            Theme::set(
-                Theme {
-                    font_family: "Inter".into(),
-                    font_size: px(16.),
-                    ..if look.dark {
-                        Theme::dark()
-                    } else {
-                        Theme::light()
-                    }
-                },
-                cx,
-            );
-            for &w in widths {
-                for (name, text, done) in texts() {
-                    let height = if w < 500. { 2000. } else { 1300. };
-                    let options = WindowOptions {
-                        titlebar: Some(TitlebarOptions {
-                            title: Some(format!("Math: {name}").into()),
-                            ..Default::default()
-                        }),
-                        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                            None,
-                            size(px(w), px(height)),
-                            cx,
-                        ))),
-                        focus: !offscreen,
-                        show: !offscreen,
-                        ..Default::default()
-                    };
-                    let (window, _) = gpui_core::open_window(options, cx, move |_, cx| {
-                        let reply = cx.new(|cx| {
-                            let mut r = StreamingMarkdown::new(format!("math-{name}"))
-                                .style(style(look))
-                                .selectable(true)
-                                .touch(w < 500.);
-                            if done {
-                                r.finish(&text, cx);
+        // GPUI opens windows asynchronously: the pages open, and are pictured, one at a time.
+        cx.spawn(async move |cx| {
+            for &look in looks {
+                cx.update(|cx| {
+                    Theme::set(
+                        Theme {
+                            font_family: "Inter".into(),
+                            font_size: px(16.),
+                            ..if look.dark {
+                                Theme::dark()
                             } else {
-                                r.append(&text, cx);
+                                Theme::light()
                             }
-                            r
+                        },
+                        cx,
+                    )
+                });
+                for &w in widths {
+                    for (name, text, done) in texts() {
+                        let height = if w < 500. { 2000. } else { 1300. };
+                        let opened = cx.update(|cx| {
+                            let options = WindowOptions {
+                                titlebar: Some(TitlebarOptions {
+                                    title: Some(format!("Math: {name}").into()),
+                                    ..Default::default()
+                                }),
+                                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                    None,
+                                    size(px(w), px(height)),
+                                    cx,
+                                ))),
+                                focus: !offscreen,
+                                show: !offscreen,
+                                ..Default::default()
+                            };
+                            gpui_core::open_window(options, cx, move |_, cx| {
+                                let reply = cx.new(|cx| {
+                                    let mut r = StreamingMarkdown::new(format!("math-{name}"))
+                                        .style(style(look))
+                                        .selectable(true)
+                                        .touch(w < 500.);
+                                    if done {
+                                        r.finish(&text, cx);
+                                    } else {
+                                        r.append(&text, cx);
+                                    }
+                                    r
+                                });
+                                cx.new(|_| Page {
+                                    reply: Some(reply),
+                                    look,
+                                })
+                            })
                         });
-                        cx.new(|_| Page {
-                            reply: Some(reply),
-                            look,
-                        })
-                    })
-                    .expect("the window");
-                    if let Some(dir) = &shots {
-                        let shade = if look.dark { "dark" } else { "light" };
-                        shot(window, dir, &format!("{name}-{w}-{shade}"), cx);
-                        let _ = cx.update_window(window, |_, window, _| window.remove_window());
-                    }
-                    if !offscreen {
-                        break;
+                        let (window, _) = opened.await.expect("the window");
+                        if let Some(dir) = &shots {
+                            let shade = if look.dark { "dark" } else { "light" };
+                            cx.update(|cx| {
+                                shot(window, dir, &format!("{name}-{w}-{shade}"), cx);
+                                let _ =
+                                    cx.update_window(window, |_, window, _| window.remove_window());
+                            });
+                        }
+                        if !offscreen {
+                            break;
+                        }
                     }
                 }
             }
-        }
-        if offscreen {
-            cx.quit();
-        } else {
-            cx.activate(true);
-        }
+            cx.update(|cx| {
+                if offscreen {
+                    cx.quit();
+                } else {
+                    cx.activate(true);
+                }
+            });
+        })
+        .detach();
     });
 }
 

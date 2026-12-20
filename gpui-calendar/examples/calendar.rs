@@ -938,26 +938,33 @@ fn main() {
                 show: !offscreen,
                 ..Default::default()
             };
-            let (window, root) = gpui_core::open_window(options, cx, {
-                let args = &args;
-                move |window, cx| cx.new(|cx| Root::new(args, window, cx))
-            })
-            .expect("the window");
-            if !offscreen {
-                cx.activate(true);
-                let calendar = root.read(cx).calendar.clone();
-                let _ = cx.update_window(window, |_, window, cx| {
-                    calendar.focus_handle(cx).focus(window, cx)
+            // Shared with the window's view, which GPUI builds once the window opens.
+            let args = std::rc::Rc::new(args);
+            let opened = gpui_core::open_window(options, cx, {
+                let args = args.clone();
+                move |window, cx| cx.new(|cx| Root::new(&args, window, cx))
+            });
+            cx.spawn(async move |cx| {
+                let (window, root) = opened.await.expect("the window");
+                cx.update(|cx| {
+                    if !offscreen {
+                        cx.activate(true);
+                        let calendar = root.read(cx).calendar.clone();
+                        let _ = cx.update_window(window, |_, window, cx| {
+                            calendar.focus_handle(cx).focus(window, cx)
+                        });
+                    }
+                    if args.bench {
+                        bench::run(window, root.clone(), args.packed, cx);
+                    }
+                    #[cfg(feature = "shots")]
+                    if let Some(path) = args.shot.clone() {
+                        shots::shot(window, root.clone(), path, args.scene.clone(), cx);
+                    }
+                    let _ = (window, root, &args.scene);
                 });
-            }
-            if args.bench {
-                bench::run(window, root.clone(), args.packed, cx);
-            }
-            #[cfg(feature = "shots")]
-            if let Some(path) = args.shot.clone() {
-                shots::shot(window, root.clone(), path, args.scene.clone(), cx);
-            }
-            let _ = (window, root, &args.scene);
+            })
+            .detach();
         });
 }
 

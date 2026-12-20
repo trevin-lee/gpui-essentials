@@ -65,7 +65,7 @@ impl Render for Stage {
 /// Draws `demo` in the light or the dark theme in a hidden window, has the pointer `act` on
 /// it, and returns the picture.
 pub async fn capture(demo: Demo, act: Act, dark: bool, cx: &mut AsyncApp) -> Result<RgbaImage> {
-    let window = cx.update(|cx| {
+    let opened = cx.update(|cx| {
         Theme::set(if dark { Theme::dark() } else { Theme::light() }, cx);
         let bounds = Bounds::centered(None, size(px(STAGE_WIDTH), px(STAGE_HEIGHT)), cx);
         let options = WindowOptions {
@@ -74,15 +74,15 @@ pub async fn capture(demo: Demo, act: Act, dark: bool, cx: &mut AsyncApp) -> Res
             show: false,
             ..Default::default()
         };
-        gpui_core::open_window(options, cx, |window, cx| {
+        gpui_core::open_window(options, cx, move |window, cx| {
             let demo = match demo {
                 Demo::Element(render) => Staged::Element(render),
                 Demo::View(build) => Staged::View(build(window, cx)),
             };
             cx.new(|_| Stage { demo })
         })
-        .map(|(window, _)| window)
-    })?;
+    });
+    let (window, _) = opened.await?;
     // A few frames, for icons and fonts to load and anything that settles on the next frame.
     settle(window, Duration::from_millis(60), cx).await?;
     if act != Act::None {

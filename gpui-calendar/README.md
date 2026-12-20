@@ -7,8 +7,8 @@ delete it, and every change comes back to your app as a proposal. Your app suppl
 (their colours, which are shown, which are read-only) and the events, recurring ones already
 expanded, and the crate never touches a network.
 
-It uses GPUI as `gpui-pre` (a snapshot of Zed's GPUI) and takes its colours, font and header
-buttons from gpui-core, so it works in apps on the same GPUI but not with Zed's own `gpui` crate.
+It uses Zed's `gpui` crate (0.3.0) and takes its colours, font and header buttons from
+gpui-core, so it works in apps on the same GPUI.
 It follows how FullCalendar, react-big-calendar and Notion Calendar behave, without their code or
 their look.
 
@@ -213,7 +213,7 @@ their look.
     view) and fails on any control without a role or a label. A second test fails on any
     `Press` or `Button` in the source made without one.
   - **Reduce Motion:** a swipe lands at once instead of easing. This reads `App::reduce_motion()`,
-    which GPUI 0.3.12 doesn't set from the system, so set it from your app (see "Putting it in an
+    which GPUI 0.3.0 doesn't set from the system, so set it from your app (see "Putting it in an
     app"). Nothing else in the calendar moves on its own: popovers and sheets appear at once, and
     drags follow the pointer.
 - **Theming:** each calendar's colour, the week's first day, 12- or 24-hour time, and colours
@@ -227,12 +227,12 @@ their look.
 
 ## Use it
 
-It needs Rust 1.100 or newer. It uses GPUI as `gpui-pre = "=0.3.12"` and takes its theme from
+It needs Rust 1.100 or newer. It uses GPUI as `gpui = "=0.3.0"` and takes its theme from
 gpui-core, so your app must use the same GPUI, or two would be linked:
 
 ```toml
 [dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.12" }
+gpui = "=0.3.0"
 gpui-core = { git = "https://github.com/trevin-lee/gpui-essentials", rev = "<a commit>" }
 gpui-calendar = { git = "https://github.com/trevin-lee/gpui-essentials", rev = "<a commit>" }
 ```
@@ -247,7 +247,7 @@ use gpui_calendar::{Calendar, CalendarEvent, CalendarSource, CalendarView, Event
 use gpui::*;
 
 fn main() {
-    // GPUI's platform for this OS (the `gpui-pre-platform` crate); on iOS the app's own.
+    // GPUI's platform for this OS (the `gpui_platform` crate); on iOS the app's own.
     gpui_platform::application()
         // The header's chevrons are gpui-core's icons, so the app needs its assets.
         .with_assets(gpui_core::Icons)
@@ -296,7 +296,7 @@ fn main() {
                 .detach();
                 calendar
             })
-            .unwrap();
+            .detach_and_log_err(cx);
         });
 }
 ```
@@ -483,7 +483,7 @@ moves once a minute.
 
 Early, and used for one app so far. It's tested on macOS, and CI builds it for the iOS
 simulator (`aarch64-apple-ios-sim`): the crate takes no platform, and on iOS the app links
-`gpui-pre-ios` itself. Its tests also pass on Linux. It builds for the browser
+`gpui_platform_ios` itself. Its tests also pass on Linux. It builds for the browser
 (`wasm32-unknown-unknown`, with GPUI's web platform), where an app brings its own fonts, as
 gpui-core's README says.
 

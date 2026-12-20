@@ -4,6 +4,8 @@
 //! pixels and counts the rest past its `max`; a narrow space clips a group at its edge; and
 //! nothing redraws while they sit there.
 
+mod pieces;
+
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -161,8 +163,7 @@ mod drawn {
                 f(b).intersect(&f(m))
             };
             Drawn {
-                circles: scene
-                    .quads
+                circles: crate::pieces::whole(&scene.quads)
                     .iter()
                     .filter(|q| q.background.as_solid() == Some(muted))
                     .map(|q| shown(q.bounds, q.content_mask.bounds))
@@ -198,7 +199,7 @@ mod drawn {
         TestAppContext::build_with_text_system(
             gpui::TestDispatcher::new(0),
             None,
-            Arc::new(gpui_apple::AppleTextSystem::new()),
+            Arc::new(gpui_platform_apple::AppleTextSystem::new()),
         )
     }
 

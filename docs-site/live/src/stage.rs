@@ -87,16 +87,17 @@ pub fn stage(dark: bool, ready: js_sys::Function) {
                     band: None,
                 })
             });
-            let error = match opened {
-                Ok((window, stage)) => {
-                    let app = cx.to_async();
-                    LIVE.with(|live| *live.borrow_mut() = Some(Live { app, window, stage }));
-                    JsValue::UNDEFINED
-                }
-                Err(e) => JsValue::from_str(&format!("{e:#}")),
-            };
-            // Later, outside this update: the page's `ready` may call `mount` straight away.
-            cx.spawn(async move |_| {
+            // GPUI opens the window asynchronously; `ready` is called from the task that waits
+            // for it, outside any update, so the page's `ready` may call `mount` straight away.
+            cx.spawn(async move |cx| {
+                let error = match opened.await {
+                    Ok((window, stage)) => {
+                        let app = cx.clone();
+                        LIVE.with(|live| *live.borrow_mut() = Some(Live { app, window, stage }));
+                        JsValue::UNDEFINED
+                    }
+                    Err(e) => JsValue::from_str(&format!("{e:#}")),
+                };
                 let _ = ready.call1(&JsValue::NULL, &error);
             })
             .detach();

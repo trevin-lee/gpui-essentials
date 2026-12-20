@@ -5,6 +5,8 @@
 
 #![cfg(target_os = "macos")]
 
+mod pieces;
+
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -74,7 +76,7 @@ fn app() -> TestAppContext {
     TestAppContext::build_with_text_system(
         TestDispatcher::new(0),
         None,
-        Arc::new(gpui_apple::AppleTextSystem::new()),
+        Arc::new(gpui_platform_apple::AppleTextSystem::new()),
     )
 }
 
@@ -100,8 +102,7 @@ fn drawn(vcx: &mut VisualTestContext, within: Bounds<Pixels>) -> Drawn {
             size: gpui::size(b.size.width.0 / k, b.size.height.0 / k),
         };
         let inside = |b: &Bounds<f32>| within.contains(&point(px(b.center().x), px(b.center().y)));
-        let quads = scene
-            .quads
+        let quads = crate::pieces::whole(&scene.quads)
             .iter()
             .filter_map(|q| {
                 let shown = b(q.bounds).intersect(&b(q.content_mask.bounds));

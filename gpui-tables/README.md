@@ -53,9 +53,8 @@ gpui-tables = { git = "https://github.com/trevin-lee/gpui-essentials", rev = "<a
 ```
 
 Pin a commit: until it's on crates.io, any commit can change the API. The views draw through
-the workspace's pinned GPUI (`gpui-pre` 0.3.12, which your app depends on under the name `gpui`)
-and gpui-core, and your app must use the same GPUI. A window on macOS also needs
-`gpui-pre-platform` with its `font-kit` feature, or it draws no text.
+the workspace's pinned GPUI (`gpui` 0.3.0) and gpui-core, and your app must use the same GPUI.
+A window on macOS also needs `gpui_platform` with its `font-kit` feature, or it draws no text.
 
 A crate that only reads and checks databases (a server, a sync layer, an agent's tool) turns the
 views off and gets no GPUI at all:
@@ -1222,8 +1221,8 @@ nothing draws while nothing changes.
 
 ## iOS and touch
 
-The views are for the Mac and for iPhone and iPad, through GPUI's iOS backend (`gpui-pre-ios`
-0.3.12). The crate builds for `aarch64-apple-ios-sim`, and CI checks it.
+The views are for the Mac and for iPhone and iPad, through GPUI's iOS backend (`gpui_platform_ios`
+0.3.0). The crate builds for `aarch64-apple-ios-sim`, and CI checks it.
 
 - Every control is at least 44 points on touch (in the table view, `TableTheme::with_touch`):
   cell targets, header menus, the Open button, rows' handles,

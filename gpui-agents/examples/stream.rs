@@ -262,19 +262,19 @@ fn main() {
             show: !offscreen,
             ..Default::default()
         };
-        let (window, chat) = gpui_core::open_window(options, cx, |_, cx| {
+        let opened = gpui_core::open_window(options, cx, |_, cx| {
             cx.new(|_| Chat {
                 messages: vec![Message::Owner(
                     "Can you write up how we move the nightly backups to the new server?",
                 )],
                 scroll: ScrollHandle::new(),
             })
-        })
-        .expect("the window");
+        });
         if !offscreen {
             cx.activate(true);
         }
         cx.spawn(async move |cx| {
+            let (window, chat) = opened.await.expect("the window");
             let shots = o.shots.clone();
             let mut taken = 0;
             let mut progress = |done: f32, cx: &mut AsyncApp| {
@@ -333,7 +333,6 @@ fn main() {
             });
         })
         .detach();
-        let _ = window;
     });
 }
 

@@ -27,10 +27,9 @@ markdown = "1.0.0"
 # The JSON form of a document (`json`).
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Only for the shots feature, which only the example uses: GPUI with its test support (offscreen rendering) on, and GPUI's
-# version of the image crate to save the picture.
-gpui-pre = { workspace = true, features = ["test-support"], optional = true }
-gpui-pre-macos = { workspace = true, features = ["test-support"], optional = true }
+# Only for the shots feature, which only the example uses: the macOS platform with its test
+# support (offscreen rendering) on, and GPUI's version of the image crate to save the picture.
+gpui_platform_macos = { workspace = true, features = ["test-support"], optional = true }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 
 # The time in a new block's id in a browser, where wasm32's std::time panics: the version GPUI's
@@ -40,7 +39,7 @@ web-time = "1.1.0"
 
 [features]
 # Pictures of the example's window rendered offscreen (`--shot`).
-shots = ["dep:gpui-pre", "dep:gpui-pre-macos", "dep:image"]
+shots = ["gpui/test-support", "dep:gpui_platform_macos", "dep:image"]
 
 [[example]]
 name = "editor"
@@ -51,4 +50,4 @@ gpui-dnd = { path = "../gpui-dnd" }
 futures = "0.3"
 gpui = { workspace = true, features = ["test-support"] }
 # The example's platform, as gpui-core's gallery opens it.
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit"] }
+gpui_platform = { workspace = true, features = ["font-kit"] }

@@ -624,14 +624,6 @@ impl<E: Element> RoleDescription<E> {
     }
 }
 
-impl<E: Element> IntoElement for RoleDescription<E> {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl<E: Element> Element for RoleDescription<E> {
     type RequestLayoutState = E::RequestLayoutState;
     type PrepaintState = E::PrepaintState;
