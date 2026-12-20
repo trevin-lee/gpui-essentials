@@ -86,8 +86,11 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
 /// single primitive to order and the GPU a single pass to draw. (GPUI gives every batch of
 /// paths a render pass of its own, and every primitive a place in its ordering tree; thousands
 /// of separate dots or hundreds of separate edges cost milliseconds a frame in each.)
+///
+/// Every piece goes in turning the same way and the path fills by the nonzero rule, so pieces
+/// that overlap fill their union.
 struct Solid {
-    path: Option<Path<Pixels>>,
+    path: Option<PathBuilder>,
 }
 
 impl Solid {
@@ -95,19 +98,39 @@ impl Solid {
         Self { path: None }
     }
 
+    /// A closed polygon through `points`.
+    fn polygon(&mut self, points: &[Point<Pixels>]) {
+        let [first, rest @ ..] = points else {
+            return;
+        };
+        // Twice the signed area: which way the points turn.
+        let turn: f32 = points
+            .iter()
+            .zip(points.iter().cycle().skip(1))
+            .map(|(a, b)| f32::from(a.x) * f32::from(b.y) - f32::from(b.x) * f32::from(a.y))
+            .sum();
+        let path = self.path.get_or_insert_with(|| {
+            PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+                fill_rule: FillRule::NonZero,
+            }))
+        });
+        path.move_to(*first);
+        if turn >= 0. {
+            rest.iter().for_each(|p| path.line_to(*p));
+        } else {
+            rest.iter().rev().for_each(|p| path.line_to(*p));
+        }
+        path.close();
+    }
+
     fn triangle(&mut self, a: Point<Pixels>, b: Point<Pixels>, c: Point<Pixels>) {
-        // The texture coordinates GPUI gives the inside of a filled shape.
-        let st = (point(0., 1.), point(0., 1.), point(0., 1.));
-        self.path
-            .get_or_insert_with(|| Path::new(a))
-            .push_triangle((a, b, c), st);
+        self.polygon(&[a, b, c]);
     }
 
     fn rect(&mut self, x: f32, y: f32, w: f32, h: f32) {
         let (a, b) = (point(px(x), px(y)), point(px(x + w), px(y)));
         let (c, d) = (point(px(x + w), px(y + h)), point(px(x), px(y + h)));
-        self.triangle(a, b, c);
-        self.triangle(a, c, d);
+        self.polygon(&[a, b, c, d]);
     }
 
     /// A dot: a square when it's too small to tell, an octagon otherwise.
@@ -120,13 +143,11 @@ impl Solid {
             let a = std::f32::consts::TAU * i as f32 / 8.;
             point(px(x + r * a.cos()), px(y + r * a.sin()))
         };
-        for i in 1..7 {
-            self.triangle(corner(0), corner(i), corner(i + 1));
-        }
+        self.polygon(&std::array::from_fn::<_, 8, _>(corner));
     }
 
     fn paint(self, color: Hsla, window: &mut Window) {
-        if let Some(path) = self.path {
+        if let Some(path) = self.path.and_then(|path| path.build().ok()) {
             window.paint_path(path, color);
         }
     }
@@ -664,33 +685,25 @@ pub(crate) fn paint_shape(
     window: &mut Window,
 ) {
     let scale = f32::from(bounds.size.width) / w.max(1.);
-    let paths = shape_paths(outline, detail, scale, line);
-    let o = bounds.origin;
-    let at = |p: &Path<Pixels>| {
-        let mut p = p.clone();
-        for v in &mut p.vertices {
-            v.xy_position += o;
-        }
-        p.bounds.origin += o;
-        p
-    };
+    let paths = shape_paths(outline, detail, scale, line, bounds.origin);
     if let Some(p) = &paths[0] {
-        window.paint_path(at(p), fill);
+        window.paint_path(p.clone(), fill);
     }
     for p in paths[1..].iter().flatten() {
-        window.paint_path(at(p), stroke);
+        window.paint_path(p.clone(), stroke);
     }
 }
 
 thread_local! {
-    /// Shapes' outlines as GPUI paths at the origin (fill, stroke, detail), by the outline,
-    /// the scale and the line: tessellating them costs, and a shape's outline is the same from
-    /// one frame to the next while only its place changes.
+    /// Shapes' outlines as GPUI paths (fill, stroke, detail), by the outline, the scale, the
+    /// line and the place: building them costs, and a shape that doesn't move is the same from
+    /// one frame to the next. (GPUI's paths can't be moved once built, so a shape that moves is
+    /// built again.)
     static SHAPES: std::cell::RefCell<HashMap<u64, ShapePaths>> = Default::default();
 }
 
-/// A shape's fill, stroke and detail line, at the origin.
-type ShapePaths = Rc<[Option<Path<Pixels>>; 3]>;
+/// A shape's fill, stroke and detail line, in place.
+type ShapePaths = Rc<[Option<Path>; 3]>;
 
 /// The most outlines kept; past it the cache starts again.
 const SHAPE_CACHE: usize = 4096;
@@ -700,6 +713,7 @@ fn shape_paths(
     detail: &[crate::shapes::PathOp],
     scale: f32,
     line: f32,
+    origin: Point<Pixels>,
 ) -> ShapePaths {
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
@@ -723,12 +737,14 @@ fn shape_paths(
     ops(detail);
     scale.to_bits().hash(&mut h);
     line.to_bits().hash(&mut h);
+    f32::from(origin.x).to_bits().hash(&mut h);
+    f32::from(origin.y).to_bits().hash(&mut h);
     let key = h.finish();
     if let Some(found) = SHAPES.with(|c| c.borrow().get(&key).cloned()) {
         return found;
     }
     use crate::shapes::PathOp;
-    let at = |p: XY| point(px(p.x * scale), px(p.y * scale));
+    let at = |p: XY| origin + point(px(p.x * scale), px(p.y * scale));
     let build = |ops: &[PathOp], mut b: PathBuilder| {
         if ops.is_empty() {
             return None;

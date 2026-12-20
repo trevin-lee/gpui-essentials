@@ -118,7 +118,7 @@ fn sector(
     outer: Pixels,
     start: f32,
     end: f32,
-) -> Option<gpui::Path<Pixels>> {
+) -> Option<gpui::Path> {
     // A point every two degrees or so: a smooth arc at any size a chart is drawn.
     let steps = ((end - start) / TAU * 180.).ceil().max(2.) as usize;
     let at =
