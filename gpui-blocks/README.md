@@ -4,8 +4,8 @@ A Notion-style block editor for [GPUI](https://www.gpui.rs) apps, drawn with
 [gpui-core](../gpui-core). Documents are blocks you can type into, turn into other blocks with
 `/`, and drag around, and they're kept as Markdown.
 
-It uses `gpui-pre`, a snapshot of Zed's GPUI, as `gpui`, the way gpui-core does, so it works in
-apps on the same `gpui-pre` but not with Zed's own `gpui` crate.
+It uses Zed's `gpui` crate (0.3.0), the way gpui-core does, so it works in apps on the same
+GPUI.
 
 ![A document in gpui-blocks: headings, a to-do list, a numbered list, callouts and toggles](docs/doc.png)
 
@@ -97,8 +97,8 @@ It needs Rust 1.100 or newer.
 
 ```toml
 [dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.12" }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit"] }
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
 gpui-core = { git = "https://github.com/trevin-lee/gpui-essentials", rev = "<a commit>" }
 gpui-blocks = { git = "https://github.com/trevin-lee/gpui-essentials", rev = "<a commit>" }
 ```
@@ -118,7 +118,7 @@ fn main() {
             editor.update(cx, |editor, cx| editor.focus(window, cx));
             editor
         })
-        .unwrap();
+        .detach_and_log_err(cx);
     });
 }
 ```

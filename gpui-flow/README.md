@@ -8,12 +8,12 @@ It's young: the API can change between commits, so pin one.
 
 ## Use it
 
-It needs Rust 1.100 or newer. It uses GPUI as `gpui-pre = "=0.3.12"` and takes its colours
+It needs Rust 1.100 or newer. It uses GPUI as `gpui = "=0.3.0"` and takes its colours
 from gpui-core's theme, so your app must use the same GPUI, or two would be linked:
 
 ```toml
 [dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.12" }
+gpui = "=0.3.0"
 gpui-core = { git = "https://github.com/trevin-lee/gpui-essentials", rev = "<a commit>" }
 gpui-flow = { git = "https://github.com/trevin-lee/gpui-essentials", rev = "<a commit>" }
 ```
@@ -55,7 +55,7 @@ fn run(cx: &mut App) {
         });
         cx.new(|_| Canvas { flow })
     })
-    .unwrap();
+    .detach_and_log_err(cx);
 }
 ```
 

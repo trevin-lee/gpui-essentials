@@ -58,15 +58,15 @@ It needs Rust 1.100 or newer, as the workspace does.
 
 ```toml
 [dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.12" }
+gpui = "=0.3.0"
 gpui-core = { git = "https://github.com/trevin-lee/gpui-essentials", rev = "<the same commit>" }
 gpui-agents = { git = "https://github.com/trevin-lee/gpui-essentials", rev = "<a commit>" }
 # The app's window. Without `font-kit`, GPUI draws no text on macOS.
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit"] }
+gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
 ```
 
 Pin a commit: until it's on crates.io, any commit can change the API. The crate pins GPUI
-exactly (`gpui-pre` 0.3.12), so your app must use the same, or two GPUIs would be linked.
+exactly (`gpui` 0.3.0), so your app must use the same, or two GPUIs would be linked.
 
 The crate drew with GPUI Kit until its date picker moved to gpui-core. An app built on GPUI Kit
 0.9.1 links the same GPUI and hosts cards as before; the date picker takes the card's colours,
@@ -172,7 +172,7 @@ fn main() {
             let card = cx.new(|cx| CardView::new(program, "message-1", host, window, cx));
             cx.new(|_| Chat { card })
         })
-        .unwrap();
+        .detach_and_log_err(cx);
     });
 }
 ```
@@ -504,8 +504,8 @@ looser.
 
 The renderer builds for iOS (`aarch64-apple-ios`, `aarch64-apple-ios-sim`) with no change to
 your dependencies: the crate pulls in no platform there, and your app hands GPUI its iOS platform
-itself (`Application::with_platform(gpui_pre_ios::current_platform(false))`, from `gpui-pre-ios`
-0.3.12, the same GPUI snapshot). CI builds it for the simulator. `tests/touch.rs` drives cards
+itself (`Application::with_platform(gpui_platform_ios::current_platform(false))`, from `gpui_platform_ios`
+0.3.0, the same GPUI release). CI builds it for the simulator. `tests/touch.rs` drives cards
 with real touch events on macOS, with the touch settings forced, through the same recognizer.
 
 GPUI turns touches into what a card already listens to: a tap is a mouse press and release, and

@@ -57,9 +57,9 @@ groups, with a model and engine that build without GPUI.
   on the first build here and leaves your default alone. The crates declare
   `rust-version = "1.100"`.
 - **macOS** to build and run the examples and tests: GPUI draws through Metal. The crates also
-  build for iOS (GPUI's `gpui-pre-ios`) with touch. gpui-agents' parser and gpui-tables'
+  build for iOS (GPUI's `gpui_platform_ios`) with touch. gpui-agents' parser and gpui-tables'
   engine build without GPUI on any platform.
-- **GPUI as `gpui-pre` `=0.3.12`**, a snapshot of Zed's GPUI, pinned exactly. Your app must use
+- **Zed's GPUI, `gpui` `=0.3.0`** (github.com/zed-industries/gpui), pinned exactly. Your app must use
   the same version, or two GPUIs would be linked. No crate here uses GPUI Kit any more.
 
 ## Installation
@@ -69,13 +69,13 @@ commit (the same commit for all of them, since any commit can change an API):
 
 ```toml
 [dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.12" }
+gpui = "=0.3.0"
 gpui-core = { git = "https://github.com/trevin-lee/gpui-essentials", rev = "<rev>" }
 gpui-blocks = { git = "https://github.com/trevin-lee/gpui-essentials", rev = "<rev>" }
 # Any of the others the same way: gpui-agents, gpui-calendar, gpui-flow, gpui-tables.
 
 # The app's window. Without `font-kit`, GPUI draws no text on macOS.
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit"] }
+gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
 ```
 
 Replace `<rev>` with a commit hash from this repository's `main`. At startup, call

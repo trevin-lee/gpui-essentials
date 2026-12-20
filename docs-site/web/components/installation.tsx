@@ -4,7 +4,7 @@ import type { Component } from "@/lib/registry";
 /** How to get a component: copied into the host's crate with the gpui CLI, or used from
  *  gpui-core as a dependency. From gpui-core's components.toml, through the registry. */
 export function Installation({ component, repo }: { component: Component; repo: string }) {
-  const dependency = `[dependencies]\ngpui = { package = "gpui-pre", version = "=0.3.12" }\ngpui-core = { git = "${repo}" }`;
+  const dependency = `[dependencies]\ngpui = "=0.3.0"\ngpui-core = { git = "${repo}" }`;
   const { copy } = component;
   if (!copy) {
     return (
