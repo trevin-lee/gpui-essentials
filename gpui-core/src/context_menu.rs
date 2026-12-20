@@ -226,14 +226,6 @@ struct Pressed {
     state: Option<Entity<State>>,
 }
 
-impl IntoElement for Pressed {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for Pressed {
     type RequestLayoutState = ();
     type PrepaintState = Hitbox;

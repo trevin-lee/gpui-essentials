@@ -2750,13 +2750,6 @@ struct TextBox {
     gutter: bool,
 }
 
-impl IntoElement for TextBox {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 struct Prepaint {
     /// Where each line of the layout is drawn.
     origins: Vec<Point<Pixels>>,

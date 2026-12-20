@@ -932,14 +932,6 @@ impl Placed {
     }
 }
 
-impl IntoElement for Placed {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Placed {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -997,14 +989,6 @@ impl Element for Placed {
 struct Measured {
     placed: Placed,
     cell: Rc<Cell<Bounds<Pixels>>>,
-}
-
-impl IntoElement for Measured {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for Measured {

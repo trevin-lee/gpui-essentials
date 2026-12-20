@@ -232,14 +232,6 @@ struct SheetElement {
     scrim: Option<Stateful<gpui::Div>>,
 }
 
-impl IntoElement for SheetElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for SheetElement {
     type RequestLayoutState = ();
     type PrepaintState = ();

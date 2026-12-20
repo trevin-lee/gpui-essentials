@@ -684,13 +684,6 @@ struct EditorRoot {
     own_leaves: super::draw::OwnLeaves,
 }
 
-impl IntoElement for EditorRoot {
-    type Element = Self;
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 pub(crate) struct Prepaint {
     hitbox: Hitbox,
 }

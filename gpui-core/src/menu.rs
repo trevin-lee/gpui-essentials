@@ -1953,14 +1953,6 @@ struct SubmenuElement {
     panel: Option<crate::base::Scroller>,
 }
 
-impl IntoElement for SubmenuElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for SubmenuElement {
     type RequestLayoutState = ();
     type PrepaintState = ();

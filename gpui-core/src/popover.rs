@@ -95,14 +95,6 @@ impl InLayer {
     }
 }
 
-impl IntoElement for InLayer {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for InLayer {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -654,14 +646,6 @@ impl ClaimArea {
     }
 }
 
-impl IntoElement for ClaimArea {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for ClaimArea {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -810,14 +794,6 @@ struct PopoverElement {
     side: PopoverSide,
     align: PopoverAlign,
     on_dismiss: Option<DismissFn>,
-}
-
-impl IntoElement for PopoverElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for PopoverElement {

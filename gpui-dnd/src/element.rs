@@ -264,14 +264,6 @@ struct Held {
     _target: Option<Rc<TargetRecord>>,
 }
 
-impl IntoElement for DndElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for DndElement {
     type RequestLayoutState = Laid;
     type PrepaintState = ();

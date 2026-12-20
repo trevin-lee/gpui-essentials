@@ -100,14 +100,6 @@ impl ModalElement {
     }
 }
 
-impl IntoElement for ModalElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for ModalElement {
     type RequestLayoutState = ();
     type PrepaintState = ();

@@ -19,7 +19,7 @@ use std::rc::Rc;
 use chrono::{Datelike, Duration, NaiveDate};
 use gpui::{
     A11ySubtreeBuilder, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, Pixels, Role, SharedString, WeakEntity, Window, accesskit, point, size,
+    LayoutId, Pixels, Role, SharedString, WeakEntity, Window, accesskit, point, size,
 };
 
 use crate::calendar::Calendar;
@@ -473,14 +473,6 @@ impl<E: Element> Accessible<E> {
             label,
             frame,
         }
-    }
-}
-
-impl<E: Element> IntoElement for Accessible<E> {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
     }
 }
 

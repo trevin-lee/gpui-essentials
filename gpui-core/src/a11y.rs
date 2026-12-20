@@ -1,8 +1,8 @@
 //! What GPUI's elements can't yet say to assistive technology on their own.
 
 use gpui::{
-    App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement, LayoutId,
-    Pixels, Window, accesskit,
+    App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId, Pixels, Window,
+    accesskit,
 };
 
 /// An element, marked disabled (or not) in the accessibility tree. GPUI has no
@@ -15,14 +15,6 @@ pub(crate) struct Disabled<E> {
 impl<E: Element> Disabled<E> {
     pub(crate) fn new(inner: E, disabled: bool) -> Self {
         Self { inner, disabled }
-    }
-}
-
-impl<E: Element> IntoElement for Disabled<E> {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
     }
 }
 
@@ -106,14 +98,6 @@ pub struct Current<E> {
 impl<E: Element> Current<E> {
     pub fn new(inner: E, current: Option<accesskit::AriaCurrent>) -> Self {
         Self { inner, current }
-    }
-}
-
-impl<E: Element> IntoElement for Current<E> {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
     }
 }
 

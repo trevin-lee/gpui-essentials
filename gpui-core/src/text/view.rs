@@ -2345,13 +2345,6 @@ struct ViewElement {
     code_overlay: Option<CodeOverlay>,
 }
 
-impl IntoElement for ViewElement {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Leaf {
     /// Its text from `s` to `e` as copied: an inline formula as `$` its TeX `$`.
     fn copy(&self, s: usize, e: usize, out: &mut String) {
