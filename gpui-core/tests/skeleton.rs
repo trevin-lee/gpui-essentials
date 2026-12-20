@@ -1,6 +1,8 @@
 //! Skeleton: a muted block the host's size (never wider than its parent) that pulses while it's
 //! drawn, asks for no frames once the host stops drawing it, and none with `animate(false)`.
 
+mod pieces;
+
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -146,9 +148,7 @@ mod drawn {
             window.refresh();
             window.draw(cx).clear(cx);
             let k = window.scale_factor();
-            window
-                .rendered_scene()
-                .quads
+            crate::pieces::whole(&window.rendered_scene().quads)
                 .iter()
                 .filter(|q| {
                     let b = q.bounds;
@@ -190,9 +190,7 @@ mod drawn {
             window.refresh();
             window.draw(cx).clear(cx);
             let k = window.scale_factor();
-            window
-                .rendered_scene()
-                .quads
+            crate::pieces::whole(&window.rendered_scene().quads)
                 .iter()
                 .filter(|q| q.background.as_solid() == Some(muted))
                 .filter(|q| {
