@@ -1,0 +1,17 @@
+# Opens a pull request when Zed releases a new GPUI. Every crate here pins GPUI exactly in the
+# root Cargo.toml, so a GPUI release only reaches us through one of these pull requests.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: daily
+    allow:
+      - dependency-name: "gpui"
+      - dependency-name: "gpui_*"
+    groups:
+      gpui:
+        patterns: ["gpui", "gpui_*"]
+    commit-message:
+      prefix: build
+    open-pull-requests-limit: 1
