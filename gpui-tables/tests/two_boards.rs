@@ -233,16 +233,20 @@ fn a_carried_card_has_one_picture(cx: &mut TestAppContext, list: bool) {
     let (_, from, to) = first_and_elsewhere(&mut t, list, &a, &a);
     carry(t.cx, from, to);
     // The picture's fill, painted once: a second provider drawing it too would paint it again.
+    // GPUI draws a rounded or bordered box as pieces with the box's bounds, each clipped to
+    // part of it; the piece over its middle stands for the box.
     let picture = rect(t.cx, "dnd-preview");
     let fills = t.cx.update(|window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
         let picture = picture.scale(window.scale_factor());
+        let middle = picture.center();
         window
             .painted_quads()
             .iter()
             .filter(|q| {
                 q.bounds == picture
+                    && q.content_mask.bounds.contains(&middle)
                     && q.background.as_solid().is_some_and(|c| c.a > 0.)
                     && q.border_widths.top == ScaledPixels(0.)
             })

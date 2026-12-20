@@ -101,19 +101,25 @@ fn the_preview_draws_over_roots_popovers_and_toasts(cx: &mut TestAppContext) {
         window.refresh();
         window.draw(cx).clear(cx);
         let scale = window.scale_factor();
+        // The quads in the order they're drawn: GPUI sorts them by draw order, and quads that
+        // share one are drawn in the order they were painted.
         let quads = window.painted_quads();
         let preview_order = quads
             .iter()
-            .filter(|q| q.background.as_solid() == Some(red()))
-            .map(|q| q.order)
+            .enumerate()
+            .filter(|(_, q)| q.background.as_solid() == Some(red()))
+            .map(|(i, _)| i)
             .max()
             .expect("the preview's quad is painted");
         for (name, bounds) in [("popover", popover), ("toast", toast)] {
             let under = scaled(bounds, scale);
             let highest = quads
                 .iter()
-                .filter(|q| q.background.as_solid() != Some(red()) && overlaps(&q.bounds, &under))
-                .map(|q| q.order)
+                .enumerate()
+                .filter(|(_, q)| {
+                    q.background.as_solid() != Some(red()) && overlaps(&q.bounds, &under)
+                })
+                .map(|(i, _)| i)
                 .max()
                 .unwrap_or_else(|| panic!("the {name} paints quads"));
             assert!(

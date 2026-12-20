@@ -352,6 +352,14 @@ fn worst_strokes() -> Vec<Node> {
     nodes
 }
 
+/// Where a painted path's outline reaches, in device pixels. (gpui keeps a painted path's own
+/// bounds private; the paint it hands the renderer has them.)
+fn path_bounds(path: &gpui::PaintedPath) -> Bounds<gpui::ScaledPixels> {
+    let mut paints = Vec::new();
+    path.append_to(&mut paints, &mut Vec::new(), &mut Vec::new());
+    paints[0].bounds
+}
+
 #[test]
 fn every_stroke_stays_in_its_box() {
     let mut found = Vec::new();
@@ -408,7 +416,7 @@ fn every_stroke_stays_in_its_box() {
                 paths.len()
             );
             for p in paths {
-                let b = p.bounds;
+                let b = path_bounds(p);
                 let (l, t) = (b.origin.x.as_f32(), b.origin.y.as_f32());
                 let (r, btm) = (l + b.size.width.as_f32(), t + b.size.height.as_f32());
                 let (mx, my) = ((l + r) / 2. / scale, (t + btm) / 2. / scale);
