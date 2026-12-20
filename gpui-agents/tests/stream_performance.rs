@@ -100,7 +100,7 @@ fn stream(text: &str, from: usize, whole: bool, seed: u64) -> Vec<(usize, Durati
     let mut app = TestAppContext::build_with_text_system(
         TestDispatcher::new(seed),
         None,
-        Arc::new(gpui_apple::AppleTextSystem::new()),
+        Arc::new(gpui_platform_apple::AppleTextSystem::new()),
     );
     setup(&mut app);
     let draft = app.update(|cx| cx.new(|_| StreamingMarkdown::new("d").style(style())));
@@ -361,7 +361,7 @@ fn a_long_code_fence_settles_in_linear_time() {
     let mut app = TestAppContext::build_with_text_system(
         TestDispatcher::new(0),
         None,
-        Arc::new(gpui_apple::AppleTextSystem::new()),
+        Arc::new(gpui_platform_apple::AppleTextSystem::new()),
     );
     setup(&mut app);
     let new = |app: &mut TestAppContext| {

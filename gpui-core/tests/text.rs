@@ -24,7 +24,7 @@ fn the_default_theme_draws_text_without_loading_fonts() {
     let mut cx = TestAppContext::build_with_text_system(
         TestDispatcher::new(0),
         None,
-        Arc::new(gpui_apple::AppleTextSystem::new()),
+        Arc::new(gpui_platform_apple::AppleTextSystem::new()),
     );
     cx.update(gpui_core::init);
     let (_, vcx) = cx.add_window_view(|window, cx| {

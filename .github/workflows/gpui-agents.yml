@@ -119,7 +119,7 @@ jobs:
     needs: changes
     if: github.event_name != 'push' && needs.changes.outputs.own == 'true'
     # The renderer on iOS, built for the simulator (Apple silicon) and the parser alone. An app
-    # brings GPUI's iOS platform itself (gpui-pre-ios); the crate needs none. Tests run on macOS
+    # brings GPUI's iOS platform itself (gpui_platform_ios); the crate needs none. Tests run on macOS
     # with the touch settings forced (tests/touch.rs), not in a simulator.
     runs-on: macos-latest
     steps:
@@ -151,4 +151,4 @@ jobs:
       - run: cargo clippy -p gpui-agents --locked --no-default-features --all-targets -- -D warnings
       - run: cargo test -p gpui-agents --locked --no-default-features
       # Nothing of GPUI, GPUI Kit or gpui-core may be in the parser-only build.
-      - run: "! cargo tree -p gpui-agents --no-default-features -e normal --locked | grep -E 'gpui-(kit|pre|core)'"
+      - run: "! cargo tree -p gpui-agents --no-default-features -e normal --locked | grep -E 'gpui(-kit|-core|_[a-z_]+)? v'"

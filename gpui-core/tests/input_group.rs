@@ -210,7 +210,7 @@ fn a_narrow_space_keeps_everything_inside() {
         let mut cx = TestAppContext::build_with_text_system(
             gpui::TestDispatcher::new(0),
             None,
-            std::sync::Arc::new(gpui_apple::AppleTextSystem::new()),
+            std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new()),
         );
         let (h, vcx) = open(&mut cx, Setup { width, ..PLAIN });
         let id = site_id(&h, vcx);

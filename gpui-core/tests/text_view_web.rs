@@ -60,7 +60,7 @@ fn draw(style: TextViewStyle, source: &'static str) -> Drawn {
     let mut cx = TestAppContext::build_with_text_system(
         TestDispatcher::new(0),
         None,
-        Arc::new(gpui_apple::AppleTextSystem::new()),
+        Arc::new(gpui_platform_apple::AppleTextSystem::new()),
     );
     cx.update(gpui_core::init);
     let (_, vcx) = cx.add_window_view(move |window, cx| {
@@ -456,7 +456,7 @@ fn a_new_style_on_a_drawn_view_lays_it_out_again() {
     let mut cx = TestAppContext::build_with_text_system(
         TestDispatcher::new(0),
         None,
-        Arc::new(gpui_apple::AppleTextSystem::new()),
+        Arc::new(gpui_platform_apple::AppleTextSystem::new()),
     );
     cx.update(gpui_core::init);
     let made = std::rc::Rc::new(std::cell::RefCell::new(None));

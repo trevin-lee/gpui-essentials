@@ -23,7 +23,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 url = "2"
 # The renderer (the gpui feature): GPUI under its own name, pinned exactly in the workspace
-# (gpui-pre 0.3.12), and a host using this crate must link the same one.
+# (gpui 0.3.0), and a host using this crate must link the same one.
 gpui = { workspace = true, optional = true }
 # Everything pressable (buttons, tabs, chips, table cells) through its Press, the text fields,
 # the slider, the date picker, tooltips and Markdown: gpui-core, on the same GPUI.
@@ -34,9 +34,9 @@ chrono = { version = "0.4.45", default-features = false, features = ["std", "clo
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 
 # The shots feature's offscreen window is the Mac's (its platform with test support on). On iOS
-# an app brings GPUI's platform itself (gpui-pre-ios), and the crate pulls in none there.
+# an app brings GPUI's platform itself (gpui_platform_ios), and the crate pulls in none there.
 [target.'cfg(target_os = "macos")'.dependencies]
-gpui-pre-macos = { workspace = true, features = ["test-support"], optional = true }
+gpui_platform_macos = { workspace = true, features = ["test-support"], optional = true }
 
 [features]
 default = ["gpui"]
@@ -44,7 +44,7 @@ default = ["gpui"]
 # alone, with no GPUI in the build.
 gpui = ["dep:gpui", "dep:gpui-core", "gpui-core/math", "dep:chrono"]
 # Pictures of the gallery and stream examples rendered offscreen (`--shots`).
-shots = ["gpui", "gpui/test-support", "dep:gpui-pre-macos", "dep:image"]
+shots = ["gpui", "gpui/test-support", "dep:gpui_platform_macos", "dep:image"]
 
 [[example]]
 name = "gallery"
@@ -64,9 +64,9 @@ required-features = ["gpui"]
 # bench-support: the overflow test reads the drawn scene.
 gpui = { workspace = true, features = ["test-support", "bench-support"] }
 # The gallery's window: GPUI's platform for this OS. Without font-kit, macOS draws no text.
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit"] }
+gpui_platform = { workspace = true, features = ["font-kit"] }
 # Shaders compiled when a window opens, so tests and the gallery build without Xcode's separate
 # Metal Toolchain. Only here: what apps ship stays on precompiled shaders.
-gpui-pre-macos = { workspace = true, features = ["runtime_shaders"] }
+gpui_platform_macos = { workspace = true, features = ["runtime_shaders"] }
 # The overflow test lays text out with Core Text, as on screen.
-gpui-pre-apple = { workspace = true, features = ["font-kit", "runtime_shaders"] }
+gpui_platform_apple = { workspace = true, features = ["font-kit", "runtime_shaders"] }

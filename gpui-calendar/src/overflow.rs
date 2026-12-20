@@ -89,7 +89,7 @@ fn context() -> TestAppContext {
     let cx = TestAppContext::build_with_text_system(
         TestDispatcher::new(0),
         None,
-        Arc::new(gpui_apple::AppleTextSystem::new()),
+        Arc::new(gpui_platform_apple::AppleTextSystem::new()),
     );
     cx.update(|cx| {
         gpui_core::init(cx);

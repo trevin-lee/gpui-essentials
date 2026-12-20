@@ -117,7 +117,7 @@ jobs:
       - run: cargo clippy -p gpui-tables --locked --no-default-features --all-targets -- -D warnings
       - run: cargo test -p gpui-tables --locked --no-default-features
       # Nothing of GPUI may be in the engine-only build.
-      - run: "! cargo tree -p gpui-tables --no-default-features -e normal --locked | grep -E 'gpui-(kit|pre)'"
+      - run: "! cargo tree -p gpui-tables --no-default-features -e normal --locked | grep -E 'gpui(-kit|_[a-z_]+)? v'"
 
   wasm:
     if: inputs.shots == ''

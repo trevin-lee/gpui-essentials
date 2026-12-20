@@ -96,7 +96,7 @@ jobs:
     needs: changes
     if: github.event_name != 'push' && needs.changes.outputs.own == 'true'
     # The host apps on the iPhone and iPad are GPUI apps too, so the crate must build for iOS.
-    # GPUI Kit leaves the platform to the app on iOS (the app links gpui-pre-ios itself), so this
+    # GPUI Kit leaves the platform to the app on iOS (the app links gpui_platform_ios itself), so this
     # builds and lints the library; the example and the tests need macOS.
     runs-on: macos-latest
     steps:

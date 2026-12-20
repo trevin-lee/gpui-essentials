@@ -26,7 +26,7 @@ chrono = { version = "0.4.45", default-features = false, features = ["std", "clo
 
 # Only for the shots feature: the macOS platform with its test support (offscreen rendering)
 # on, and GPUI's version of the image crate to save the picture.
-gpui-pre-macos = { workspace = true, features = ["test-support"], optional = true }
+gpui_platform_macos = { workspace = true, features = ["test-support"], optional = true }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 
 # Only for the math feature: KaTeX's layout (katex-rs, MIT, through katex-native, vendored in
@@ -57,7 +57,7 @@ tree-sitter-cpp = { version = "0.23.4", optional = true }
 # GPUI's test support (a headless window, simulated input), for hosts' tests.
 test-support = ["gpui/test-support"]
 # Pictures of the gallery example's window rendered offscreen (`--shot`).
-shots = ["gpui/test-support", "dep:gpui-pre-macos", "dep:image"]
+shots = ["gpui/test-support", "dep:gpui_platform_macos", "dep:image"]
 # Math typeset as KaTeX typesets it, in TextView (inline `$…$` and display `$$…$$`); without it,
 # math shows as its TeX. Off by default: KaTeX's tables and fonts are about 0.6 MB.
 math = ["dep:katex-native"]
@@ -89,7 +89,7 @@ name = "gallery"
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 # The gallery's window: GPUI's platform for this OS. Without font-kit, macOS draws no text.
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit"] }
+gpui_platform = { workspace = true, features = ["font-kit"] }
 # Reads design/tokens.json, the design tokens the theme is checked against.
 serde_json = "1"
 # Pictures made in memory for TextView's images (GPUI's version).
@@ -100,8 +100,8 @@ image = { version = "0.25", default-features = false }
 gpui = { workspace = true, features = ["test-support", "bench-support"] }
 # runtime_shaders: no Metal toolchain needed to build (Xcode 26 ships it separately); tests
 # never draw with Metal.
-gpui-pre-apple = { workspace = true, features = ["font-kit", "runtime_shaders"] }
-gpui-pre-macos = { workspace = true, features = ["runtime_shaders"] }
+gpui_platform_apple = { workspace = true, features = ["font-kit", "runtime_shaders"] }
+gpui_platform_macos = { workspace = true, features = ["runtime_shaders"] }
 
 # GPUI's Instant in a browser, where wasm32 has no std::time::Instant: the version GPUI's own
 # clock uses, so the lock doesn't grow.

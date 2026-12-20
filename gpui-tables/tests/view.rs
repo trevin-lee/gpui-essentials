@@ -1159,7 +1159,7 @@ fn checks_lead_the_labels_in_menus_and_pickers() {
     let mut cx = TestAppContext::build_with_text_system(
         TestDispatcher::new(0),
         None,
-        std::sync::Arc::new(gpui_apple::AppleTextSystem::new()),
+        std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new()),
     );
     let host = TestHost::new();
     let (table, cx) = open_people(&mut cx, &host);
