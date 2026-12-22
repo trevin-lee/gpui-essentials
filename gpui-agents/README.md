@@ -261,6 +261,7 @@ Tailwind's reset, measured in Chromium), in CSS pixels whatever the text's size:
 | `changed(store)` | The card's state changed; keep `CardView::store` to restore it later with `with_store`. |
 | `copyable(text)` | Whether a text value is something to copy with a click or a tap (below). Optional: by default nothing is. |
 | `copied(text)` | A press copied `text` to the clipboard; show a confirmation. Optional. |
+| `call_tool(tool, args, reply)` | A `Query` or `Mutation` (below) wants a tool called. `reply.kind()` says whether a `Query` or a `Mutation` asks (refuse a Query of a tool that changes things). Return `true` and later `reply.deliver(result, cx)`, or `false` to refuse. Optional: by default every tool is refused. |
 
 The same presses and changes are also `CardEvent`s (`Send`, `Open`, `Changed`, `Copied`) for
 anything subscribed to the card. Every host call comes after the card's own update has finished,
@@ -559,12 +560,61 @@ Known gaps:
   keyboard's height in the window's insets.
 - The gallery example is a desktop app: on iOS it builds but doesn't run.
 
+### Queries and Mutations
+
+A card can read and change data through tools the host runs, as lang-core 1.1.0's
+`Query(tool, args, defaults, refreshSeconds)` and `Mutation(tool, args)` do:
+
+```text
+root = Stack([list, send])
+$folder = "inbox"
+inbox = Query("search", {folder: $folder}, {messages: []}, 60)
+list = Table([Col("Subject", inbox.messages.subject)])
+mail = Mutation("send", {to: $to})
+send = Button("Send", Action([@Run(mail), @Run(inbox), @Set($to, "")]))
+```
+
+- A Query is called when the card is made and again whenever its arguments change (they're
+  compared as JSON, so the order they're written in doesn't matter). Until it answers, it reads
+  its defaults; while it's called again, its last answer. A Query whose arguments read another
+  Query waits for that one's answer. With `refreshSeconds` (one or more) it's called again on a
+  timer while the card is open. A failed call keeps the last answer.
+- A Mutation is called only by `@Run(mutation)` in a press. It reads `{status, data, error}`
+  with status `idle`, `loading`, `success` or `error`. The press's steps after the `@Run` wait
+  for it and run only if it succeeds; a second press while it's on its way does nothing.
+- `@Run(query)` calls a Query again (once more after the one on its way, if there is one).
+- The host answers with the tool's result. `openui::mcp_result` reads an MCP `CallToolResult`
+  as lang-core does: `isError` is a failure with its text, else `structuredContent`, else the
+  text, as JSON when it is JSON.
+
+```rust,ignore
+impl CardHost for Host {
+    fn call_tool(&self, tool: &str, args: &serde_json::Value, reply: ToolReply, cx: &mut App) -> bool {
+        // Only the tools this card may call.
+        if !self.allowed(tool) {
+            return false;
+        }
+        let call = self.call(tool, args.clone());
+        cx.spawn(async move |cx| {
+            let result = call.await.and_then(|r| openui::mcp_result(&r));
+            cx.update(|cx| reply.deliver(result, cx)).ok();
+        })
+        .detach();
+        true
+    }
+}
+```
+
+The parser alone does the same without GPUI: `Program::queries` says what to call,
+`Runtime` keeps the answers, and `render_with` and `act_with` read them.
+
 ## Security
 
 Every string in a card comes from an agent, and an agent's context can be injected, so the crate
 treats it as hostile.
 
-- **No network, no files, no commands.** Images are only ever asked of the host, by the reference
+- **No network, no files, no commands.** Tools are only ever asked of the host
+  (`call_tool`), which refuses them all unless it says otherwise. Images are only ever asked of the host, by the reference
   the card wrote (`ImageSrc`); with no answer the alt text shows. Markdown images become their
   alt text and HTML is shown as the characters it is. Links and messages are handed to the host,
   never opened or sent; the one default that opens anything is `CardHost::open_url`'s, which
@@ -585,7 +635,7 @@ treats it as hostile.
 
 - Nothing draws while nothing changes: no timers and no frames while a card is still. The only
   timer is a toast's (a Callout bound to a `$variable` hides itself after three seconds, as on
-  the web), and it runs once.
+  the web), and it runs once, and a Query's `refreshSeconds`, which runs while the card is open.
 - Motion is eased over real frames and stops: an accordion's chevron turns and its content fades
   in, and a carousel's slide moves in from the side it came from.
 - No text runs out of its box at any width: text wraps, one-line text ends in an ellipsis, and

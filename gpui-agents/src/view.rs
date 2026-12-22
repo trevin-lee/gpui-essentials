@@ -18,10 +18,10 @@ use gpui_core::{
 use serde_json::{Value as Json, json};
 
 use crate::draw;
-use crate::host::{CardEvent, CardHost, ImageLoad, ImageReply, Limits};
+use crate::host::{CardEvent, CardHost, ImageLoad, ImageReply, Limits, ToolPending, ToolReply};
 use crate::openui::{
     self, Action, Bound, Card, CardError, Component, Effect, Field, ImageSrc, Input, InputKind,
-    Program, Store,
+    Program, Runtime, Store, ToolCall,
 };
 
 /// One OpenUI card, drawn. Make it with [`CardView::new`] (from the program's text) or
@@ -42,7 +42,14 @@ pub struct CardView {
     pub(crate) sliders: HashMap<String, SliderEntry>,
     pub(crate) dates: HashMap<String, DateEntry>,
     pub(crate) edits: HashMap<String, EditTable>,
+    /// What the card's Queries and Mutations have answered.
+    runtime: Runtime,
+    /// Each Query with a refresh interval: the interval, and its timer.
+    timers: HashMap<String, (f64, gpui::Task<()>)>,
 }
+
+/// What a card says when its host runs no tools.
+const NO_TOOLS: &str = "This card's tools can't be run here.";
 
 pub(crate) enum ImageState {
     Pending,
@@ -173,6 +180,7 @@ impl CardView {
         v.program = Some(program);
         v.hydrate();
         v.prepare(window, cx);
+        v.run_queries(cx);
         v
     }
 
@@ -191,6 +199,8 @@ impl CardView {
             sliders: HashMap::new(),
             dates: HashMap::new(),
             edits: HashMap::new(),
+            runtime: Runtime::default(),
+            timers: HashMap::new(),
         }
     }
 
@@ -211,6 +221,7 @@ impl CardView {
         self.store = store;
         self.reread();
         self.sync_fields(window, cx);
+        self.run_queries(cx);
         self
     }
 
@@ -227,6 +238,24 @@ impl CardView {
     /// The card's state: its $variables and form fields.
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    /// What the card's Queries and Mutations have answered.
+    pub fn runtime(&self) -> &Runtime {
+        &self.runtime
+    }
+
+    /// Calls every Query again, as when the host knows what they read has changed.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        let Some(p) = &self.program else { return };
+        let wanted = p.queries(&self.store, &self.runtime);
+        for w in &wanted {
+            if let Some(call) = self.runtime.refresh(&wanted, &w.statement) {
+                self.call_query(call, cx);
+            }
+        }
+        self.reread();
+        cx.notify();
     }
 
     /// The prefix of the card's element ids.
@@ -289,12 +318,135 @@ impl CardView {
     /// Reads the card again from the store.
     fn reread(&mut self) {
         if let Some(p) = &self.program {
-            self.card = p.render(&self.store);
+            self.card = p.render_with(&self.store, &self.runtime);
+        }
+    }
+
+    /// Makes the calls the card's Queries want now (their arguments changed, or they haven't
+    /// been made), and keeps each refresh interval's timer.
+    fn run_queries(&mut self, cx: &mut Context<Self>) {
+        let Some(p) = &self.program else { return };
+        if !p.has_tools() {
+            return;
+        }
+        let wanted = p.queries(&self.store, &self.runtime);
+        let calls = self.runtime.start(&wanted);
+        let started = !calls.is_empty();
+        for call in calls {
+            self.call_query(call, cx);
+        }
+        self.timers.retain(|id, (every, _)| {
+            wanted
+                .iter()
+                .any(|w| w.statement == *id && w.refresh == Some(*every))
+        });
+        for w in &wanted {
+            let Some(every) = w.refresh else { continue };
+            if self.timers.contains_key(&w.statement) {
+                continue;
+            }
+            let statement = w.statement.clone();
+            // At least a second between calls, whatever the card says.
+            let period = Duration::from_secs_f64(every.max(1.0));
+            let task = cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(period).await;
+                    let alive = this.update(cx, |this, cx| this.refresh_query(&statement, cx));
+                    if alive.is_err() {
+                        break;
+                    }
+                }
+            });
+            self.timers.insert(w.statement.clone(), (every, task));
+        }
+        if started {
+            self.reread();
+            cx.notify();
+        }
+    }
+
+    fn refresh_query(&mut self, statement: &str, cx: &mut Context<Self>) {
+        let Some(p) = &self.program else { return };
+        let wanted = p.queries(&self.store, &self.runtime);
+        if let Some(call) = self.runtime.refresh(&wanted, statement) {
+            self.call_query(call, cx);
+        }
+    }
+
+    fn call_query(&mut self, call: ToolCall, cx: &mut Context<Self>) {
+        let reply = ToolReply {
+            view: cx.entity().downgrade(),
+            call: ToolPending::Query {
+                statement: call.statement.clone(),
+                key: call.key.clone(),
+            },
+        };
+        self.call_tool(call, reply, cx);
+    }
+
+    fn call_tool(&mut self, call: ToolCall, reply: ToolReply, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        cx.defer(move |cx| {
+            let view = reply.view.clone();
+            let pending = reply.call.clone();
+            if !host.call_tool(&call.tool, &call.args, reply, cx) {
+                let _ = view.update(cx, |v, cx| {
+                    v.tool_answered(pending, Err(NO_TOOLS.into()), cx)
+                });
+            }
+        });
+    }
+
+    /// A tool's answer: the card is read again from it, Queries that read it are called, and
+    /// a press that waited on a Mutation goes on (or stops, when it failed).
+    pub(crate) fn tool_answered(
+        &mut self,
+        call: ToolPending,
+        answer: Result<Json, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match call {
+            ToolPending::Query { statement, key } => {
+                let (redraw, again) = self.runtime.answered(&statement, &key, answer);
+                if !redraw {
+                    return;
+                }
+                self.reread();
+                cx.notify();
+                self.run_queries(cx);
+                if again {
+                    self.refresh_query(&statement, cx);
+                }
+            }
+            ToolPending::Mutation {
+                statement,
+                then,
+                words,
+                form,
+            } => {
+                let ok = self.runtime.mutated(&statement, answer);
+                if !ok {
+                    self.reread();
+                    cx.notify();
+                    return;
+                }
+                let Some(p) = &self.program else { return };
+                let effects = p.act_with(
+                    &then,
+                    &words,
+                    form.as_deref(),
+                    &mut self.store,
+                    &self.runtime,
+                );
+                self.changed(cx);
+                self.deliver(effects, cx);
+            }
         }
     }
 
     /// After the store changed: read the card again, tell the host, draw.
     pub(crate) fn changed(&mut self, cx: &mut Context<Self>) {
+        self.run_queries(cx);
         self.reread();
         cx.emit(CardEvent::Changed);
         let (host, store) = (self.host.clone(), self.store.clone());
@@ -395,7 +547,7 @@ impl CardView {
             }
         }
         let Some(program) = &self.program else { return };
-        let effects = program.act(action, words, form, &mut self.store);
+        let effects = program.act_with(action, words, form, &mut self.store, &self.runtime);
         self.changed(cx);
         self.sync_fields(window, cx);
         self.deliver(effects, cx);
@@ -413,6 +565,32 @@ impl CardView {
                 Effect::Open(link) => {
                     cx.emit(CardEvent::Open(link.clone()));
                     cx.defer(move |cx| host.open_url(&link, cx));
+                }
+                Effect::Refresh(statement) => self.refresh_query(&statement, cx),
+                Effect::Mutate(m) => {
+                    let openui::Mutate {
+                        call,
+                        then,
+                        words,
+                        form,
+                    } = *m;
+                    // One call of a Mutation at a time: a second press while it's on its way
+                    // does nothing, as on the web.
+                    if !self.runtime.mutating(&call.statement) {
+                        continue;
+                    }
+                    self.reread();
+                    cx.notify();
+                    let reply = ToolReply {
+                        view: cx.entity().downgrade(),
+                        call: ToolPending::Mutation {
+                            statement: call.statement.clone(),
+                            then,
+                            words,
+                            form,
+                        },
+                    };
+                    self.call_tool(call, reply, cx);
                 }
             }
         }

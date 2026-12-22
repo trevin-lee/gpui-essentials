@@ -240,6 +240,12 @@ pub enum Step {
     },
     /// $variables back to their declared defaults.
     Reset(Vec<String>),
+    /// @Run: a Query called again, or a Mutation called, by its statement's name. The steps
+    /// after a Mutation wait for its answer, and stop if it fails.
+    Run {
+        statement: String,
+        mutation: bool,
+    },
 }
 
 /// What a press does: its steps, in order.
@@ -391,6 +397,14 @@ fn step(v: &V) -> Option<Step> {
             }),
             _ => None,
         },
+        "run" => {
+            let statement = o.get("statementId").and_then(V::as_str)?.to_string();
+            let mutation = o.get("refType").and_then(V::as_str) == Some("mutation");
+            Some(Step::Run {
+                statement,
+                mutation,
+            })
+        }
         "reset" => {
             let vars: Vec<String> = o
                 .get("targets")?
@@ -411,6 +425,23 @@ pub enum Effect {
     Send(String),
     /// Open this link (after the host's own check).
     Open(Link),
+    /// Call this Query again (`@Run(query)`): the host asks
+    /// [`Runtime::refresh`](super::Runtime::refresh) for the call.
+    Refresh(String),
+    /// Call this Mutation, then, once it succeeds, run `then` (the press's steps after it) with
+    /// the same words and form: [`Program::act_with`](super::Program::act_with). If it fails,
+    /// the press stops there.
+    Mutate(Box<Mutate>),
+}
+
+/// A Mutation a press calls, and what the press does once it succeeds ([`Effect::Mutate`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mutate {
+    pub call: super::ToolCall,
+    /// The press's steps after the `@Run`.
+    pub then: Action,
+    pub words: String,
+    pub form: Option<String>,
 }
 
 /// A card's state: its $variables (by name, with the $) and the values of its form fields, kept
@@ -524,11 +555,37 @@ pub(crate) fn run(
     form: Option<&str>,
     store: &mut Store,
     defaults: &Obj,
+    tools: &super::tools::Tools,
 ) -> Vec<Effect> {
     let form = named(form);
     let mut out = Vec::new();
-    for s in &action.steps {
+    for (i, s) in action.steps.iter().enumerate() {
         match s {
+            Step::Run {
+                statement,
+                mutation: false,
+            } => out.push(Effect::Refresh(statement.clone())),
+            Step::Run {
+                statement,
+                mutation: true,
+            } => {
+                let snapshot = store.clone();
+                let state = |name: &str| snapshot.state(name);
+                // A Mutation that isn't there (or names no tool) fails the press, as an
+                // unknown mutation does in react-lang: nothing after it runs.
+                if let Some(call) = tools.mutation(statement, &state) {
+                    out.push(Effect::Mutate(Box::new(Mutate {
+                        call,
+                        then: Action {
+                            steps: action.steps[i + 1..].to_vec(),
+                            plan: action.plan,
+                        },
+                        words: words.to_string(),
+                        form: form.map(str::to_string),
+                    })));
+                }
+                return out;
+            }
             Step::ToAssistant { message, context } => {
                 let text = message_text(
                     message.as_deref().unwrap_or(words),
@@ -545,7 +602,11 @@ pub(crate) fn run(
                 let mut budget = Budget::new();
                 let snapshot = store.clone();
                 let state = |name: &str| snapshot.state(name);
-                let v = Eval::new(&mut budget, &state).plain(&value.0);
+                let defaults = tools.defaults(&state);
+                let read = tools.reader(&defaults);
+                let v = Eval::new(&mut budget, &state)
+                    .with_runtime(&read)
+                    .plain(&value.0);
                 // A press that wraps a $variable in itself nests it one deeper each time; past
                 // MAX_DEPTH it stays as it was.
                 if budget.failed.is_none() && !nests_deeper(&v, super::MAX_DEPTH) {
