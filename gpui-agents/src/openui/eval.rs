@@ -16,6 +16,14 @@ pub(crate) struct Eval<'a> {
     state: &'a dyn Fn(&str) -> V,
     /// @Each's loop variables, innermost last.
     scope: Vec<(Arc<str>, V)>,
+    /// A Query's or Mutation's statement's value (lang-core's query snapshot): its name, and
+    /// whether it's a Mutation.
+    runtime: &'a dyn Fn(&str, bool) -> V,
+}
+
+/// The runtime of a card that runs no tools: a reference to a Query or a Mutation reads null.
+fn no_runtime(_: &str, _: bool) -> V {
+    V::Null
 }
 
 impl<'a> Eval<'a> {
@@ -24,7 +32,14 @@ impl<'a> Eval<'a> {
             budget,
             state,
             scope: Vec::new(),
+            runtime: &no_runtime,
         }
+    }
+
+    /// Reads a reference to a Query or a Mutation from what the card's tools have answered.
+    pub fn with_runtime(mut self, runtime: &'a dyn Fn(&str, bool) -> V) -> Eval<'a> {
+        self.runtime = runtime;
+        self
     }
 
     /// An expression evaluated outside any component (a $variable's default, a step's value).
@@ -69,7 +84,8 @@ impl<'a> Eval<'a> {
             Ast::Bool(b) => V::Bool(*b),
             Ast::Null | Ast::Ph(_) => V::Null,
             Ast::StateRef(n) => self.state(n),
-            Ast::Ref(n) | Ast::RuntimeRef { n, .. } => self.resolve(n),
+            Ast::Ref(n) => self.resolve(n),
+            Ast::RuntimeRef { n, mutation } => (self.runtime)(n, *mutation),
             Ast::Arr(els) => V::arr(els.iter().map(|e| self.eval(e, false)).collect()),
             Ast::Obj(entries) => {
                 let mut o = Obj::new();

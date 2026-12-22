@@ -28,7 +28,7 @@ mod theme;
 mod view;
 
 #[cfg(feature = "gpui")]
-pub use host::{CardEvent, CardHost, ImageLoad, ImageReply, Limits};
+pub use host::{CardEvent, CardHost, ImageLoad, ImageReply, Limits, ToolKind, ToolReply};
 #[cfg(feature = "gpui")]
 pub use stream::{StreamStats, StreamingMarkdown};
 #[cfg(feature = "gpui")]
