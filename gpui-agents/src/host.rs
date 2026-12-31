@@ -7,7 +7,7 @@ use std::sync::Arc;
 use gpui::{App, Image, SharedString, WeakEntity};
 
 use crate::CardTheme;
-use crate::openui::{ImageSrc, Link, LinkKind, Store};
+use crate::openui::{Action, ImageSrc, Link, LinkKind, Store};
 use crate::view::CardView;
 
 /// The app around a card. The card calls these, never anything else: it makes no network
@@ -63,6 +63,24 @@ pub trait CardHost: 'static {
     fn icon(&self, name: &str, cx: &App) -> Option<SharedString> {
         let _ = (name, cx);
         None
+    }
+
+    /// Calls one of the card's tools: a `Query()` to draw from or a `Mutation()` pressed, by
+    /// the tool's name as the card wrote it, with its arguments (a JSON object). Return true
+    /// and later [`ToolReply::deliver`] the answer: the tool's result as the card reads it
+    /// (for an MCP tool, [`mcp_result`](crate::openui::mcp_result) of its `tools/call` result),
+    /// or why it failed. False (the default) says this host runs no tools: a Query keeps its
+    /// defaults, a Mutation fails. Which tools a card may name, and what they reach, is
+    /// entirely the host's to decide: a card's program is hostile content.
+    fn call_tool(
+        &self,
+        tool: &str,
+        args: &serde_json::Value,
+        reply: ToolReply,
+        cx: &mut App,
+    ) -> bool {
+        let _ = (tool, args, reply, cx);
+        false
     }
 
     /// Called while drawing for each region that scrolls its content sideways (a wide table,
@@ -133,6 +151,66 @@ impl ImageReply {
             let _ = self
                 .view
                 .update(cx, |v, cx| v.image_arrived(self.src, image, cx));
+        });
+    }
+}
+
+/// Where a tool's answer goes ([`CardHost::call_tool`]).
+pub struct ToolReply {
+    pub(crate) view: WeakEntity<CardView>,
+    pub(crate) call: ToolPending,
+}
+
+/// What a call was for.
+#[derive(Clone)]
+pub(crate) enum ToolPending {
+    Query {
+        statement: String,
+        key: String,
+    },
+    Mutation {
+        statement: String,
+        then: Action,
+        words: String,
+        form: Option<String>,
+    },
+}
+
+/// What a tool is called for: to draw from (a `Query`, which should only read) or because
+/// a press ran a `Mutation`. A host may refuse a Query of a tool that changes things.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolKind {
+    Query,
+    Mutation,
+}
+
+impl ToolKind {
+    /// "query" or "mutation".
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ToolKind::Query => "query",
+            ToolKind::Mutation => "mutation",
+        }
+    }
+}
+
+impl ToolReply {
+    /// Whether the call is a Query's or a Mutation's.
+    pub fn kind(&self) -> ToolKind {
+        match self.call {
+            ToolPending::Query { .. } => ToolKind::Query,
+            ToolPending::Mutation { .. } => ToolKind::Mutation,
+        }
+    }
+
+    /// Hands the card a tool's answer, or why it failed. Safe to call from anywhere on the
+    /// main thread, at any time, once; a card that's gone, or has moved on to other
+    /// arguments, ignores it.
+    pub fn deliver(self, answer: Result<serde_json::Value, String>, cx: &mut App) {
+        cx.defer(move |cx| {
+            let _ = self
+                .view
+                .update(cx, |v, cx| v.tool_answered(self.call, answer, cx));
         });
     }
 }

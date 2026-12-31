@@ -61,6 +61,19 @@ pub(crate) struct Parsed {
     pub incomplete: bool,
     #[cfg_attr(not(test), allow(dead_code))]
     pub statements: usize,
+    /// The Query and Mutation statements, in the program's order, their arguments with
+    /// references inlined (lang-core's queryStatements and mutationStatements).
+    pub tools: Vec<ToolStatement>,
+}
+
+/// A Query() or Mutation() statement: its name and its arguments as written, references
+/// inlined (a Query's tool, arguments, defaults and refresh interval; a Mutation's tool and
+/// arguments).
+#[derive(Clone, Debug)]
+pub(crate) struct ToolStatement {
+    pub id: Arc<str>,
+    pub mutation: bool,
+    pub args: Vec<A>,
 }
 
 /// The parameters of the built-in calls, by position (their zod objects' key order).
@@ -890,6 +903,7 @@ pub(crate) fn parse(input: &str, budget: &mut Budget) -> Result<Parsed, CardErro
             orphaned: Vec::new(),
             incomplete,
             statements: 0,
+            tools: Vec::new(),
         });
     }
     let entry: Option<(Arc<str>, bool)> = if stmts.contains_key("root") {
@@ -927,6 +941,7 @@ pub(crate) fn parse(input: &str, budget: &mut Budget) -> Result<Parsed, CardErro
     // The $variables: declared ones get their defaults, and any read without a declaration is
     // null (lang-core's extractStatements).
     let mut state = Obj::new();
+    let mut tools: Vec<ToolStatement> = Vec::new();
     for id in &order {
         match stmts[id].clone() {
             Kind::State(init) => {
@@ -940,9 +955,16 @@ pub(crate) fn parse(input: &str, budget: &mut Budget) -> Result<Parsed, CardErro
             }
             Kind::Query(e) | Kind::Mutation(e) => {
                 if let Ast::Comp(c) = &*e {
-                    ctx.with_statement(id.clone(), |ctx| {
-                        c.args.iter().for_each(|a| drop(ctx.expr(a)))
+                    let args = ctx.with_statement(id.clone(), |ctx| {
+                        c.args.iter().map(|a| ctx.expr(a)).collect::<Vec<_>>()
                     });
+                    if tools.len() < super::MAX_TOOLS {
+                        tools.push(ToolStatement {
+                            id: id.clone(),
+                            mutation: &*c.name == "Mutation",
+                            args,
+                        });
+                    }
                 }
             }
             Kind::Value(_) => {}
@@ -1023,6 +1045,7 @@ pub(crate) fn parse(input: &str, budget: &mut Budget) -> Result<Parsed, CardErro
         orphaned,
         incomplete,
         statements: order.len(),
+        tools,
     })
 }
 

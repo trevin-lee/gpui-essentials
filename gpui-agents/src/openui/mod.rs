@@ -25,18 +25,22 @@ mod model;
 mod parse;
 mod schema;
 mod syntax;
+mod tools;
 mod value;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tools_tests;
 
-pub use action::{Action, Data, Effect, Expr, Link, LinkKind, Rule, Rules, Step, Store};
+pub use action::{Action, Data, Effect, Expr, Link, LinkKind, Mutate, Rule, Rules, Step, Store};
 pub use chart::{
     Bars, Chart, ChartKind, Curve, Scatter, ScatterPoint, ScatterSet, Series, Slice, Slices,
     SlicesKind,
 };
 pub use model::*;
 pub use parse::Issue;
+pub use tools::{MAX_TOOLS, MutationStatus, Runtime, ToolCall, mcp_result};
 
 use value::V;
 #[cfg(feature = "gpui")]
@@ -205,20 +209,50 @@ impl Program {
         &self.parsed.issues
     }
 
-    /// The card as it stands with this state.
+    /// The card as it stands with this state, its Queries and Mutations read as nothing has
+    /// answered: each Query as its defaults.
     pub fn render(&self, store: &Store) -> Result<Card, CardError> {
-        let root = self.evaluate(store)?;
+        self.render_with(store, &Runtime::default())
+    }
+
+    /// The card as it stands with this state and what its tools have answered.
+    pub fn render_with(&self, store: &Store, runtime: &Runtime) -> Result<Card, CardError> {
+        let root = self.evaluate(store, runtime)?;
         model::build(&root)
     }
 
-    fn evaluate(&self, store: &Store) -> Result<V, CardError> {
+    fn tools<'a>(&'a self, runtime: &'a Runtime) -> tools::Tools<'a> {
+        tools::Tools {
+            statements: &self.parsed.tools,
+            runtime,
+        }
+    }
+
+    fn evaluate(&self, store: &Store, runtime: &Runtime) -> Result<V, CardError> {
         let mut budget = Budget::new();
         let state = |name: &str| store.state(name);
-        let root = eval::Eval::new(&mut budget, &state).root(self.parsed.root.as_ref(), None);
+        let tools = self.tools(runtime);
+        let defaults = tools.defaults(&state);
+        let read = tools.reader(&defaults);
+        let root = eval::Eval::new(&mut budget, &state)
+            .with_runtime(&read)
+            .root(self.parsed.root.as_ref(), None);
         if let Some(e) = budget.failed {
             return Err(e);
         }
         root.ok_or(CardError::NoRoot)
+    }
+
+    /// Whether the card has any Query or Mutation: a host that runs no tools can say so.
+    pub fn has_tools(&self) -> bool {
+        !self.parsed.tools.is_empty()
+    }
+
+    /// The calls the card's Queries want as it stands: hand them to [`Runtime::start`], which
+    /// says which to make now.
+    pub fn queries(&self, store: &Store, runtime: &Runtime) -> Vec<ToolCall> {
+        let state = |name: &str| store.state(name);
+        self.tools(runtime).queries(&state)
     }
 
     /// Runs what was pressed: `words` are what the press says (a button's label, a card's
@@ -231,6 +265,26 @@ impl Program {
         form: Option<&str>,
         store: &mut Store,
     ) -> Vec<Effect> {
-        action::run(action, words, form, store, &self.parsed.state)
+        self.act_with(action, words, form, store, &Runtime::default())
+    }
+
+    /// [`Program::act`] with what the card's tools have answered, which its steps may read; a
+    /// press that runs a Mutation stops at it ([`Effect::Mutate`]).
+    pub fn act_with(
+        &self,
+        action: &Action,
+        words: &str,
+        form: Option<&str>,
+        store: &mut Store,
+        runtime: &Runtime,
+    ) -> Vec<Effect> {
+        action::run(
+            action,
+            words,
+            form,
+            store,
+            &self.parsed.state,
+            &self.tools(runtime),
+        )
     }
 }
