@@ -623,10 +623,171 @@ fn a_form_press_carries_its_fields() {
     let submit = &f.buttons.buttons[0];
     assert_eq!(
         p.act(&submit.action, &submit.label, Some("contact"), &mut store),
-        [Effect::Send("Submit\n\n```json\n{\n  \"form contact\": {\n    \"contact\": {\n      \"name\": {\n        \"value\": \"Ann\"\n      },\n      \"country\": {\n        \"value\": \"uk\"\n      }\n    }\n  }\n}\n```".into())]
+        // The two nobody filled in are said to be empty.
+        [Effect::Send("Submit\n\n```json\n{\n  \"form contact\": {\n    \"contact\": {\n      \"name\": {\n        \"value\": \"Ann\"\n      },\n      \"country\": {\n        \"value\": \"uk\"\n      },\n      \"email\": {\n        \"value\": \"\"\n      },\n      \"message\": {\n        \"value\": \"\"\n      }\n    }\n  }\n}\n```".into())]
     );
     assert_eq!(store.field(Some("contact"), "name"), Some(json!("Ann")));
     assert_eq!(store.field(Some("contact"), "missing"), None);
+}
+
+/// What a press sent, as its words and the JSON under them.
+fn sent(effects: &[Effect]) -> (String, J) {
+    let [Effect::Send(text)] = effects else {
+        panic!("{effects:?}")
+    };
+    match text.split_once("\n\n```json\n") {
+        Some((words, json)) => (
+            words.to_string(),
+            serde_json::from_str(json.trim_end_matches("\n```")).unwrap(),
+        ),
+        None => (text.clone(), J::Null),
+    }
+}
+
+/// An order with optional extras: a header, a list, and a form of check boxes, none ticked, with
+/// two buttons of its own; and a button outside the form.
+const RESTOCK: &str = r#"root = Stack([head, lines, form, later])
+head = CardHeader("Restock the studio", "Arrives Tuesday")
+lines = EntityList([{left: "Paper, A3", right: "2 reams"}, {left: "Ink, black", right: "1 bottle"}])
+form = Form("restock", btns, [extras])
+extras = FormControl("Extras", CheckBoxGroup("extras", [CheckBoxItem("Gloves", "A box of 50", "gloves"), CheckBoxItem("Tape", "Masking, 24 mm", "tape")]))
+btns = Buttons([Button("Order", @ToAssistant("Order it, with the extras I ticked"), "primary"), Button("Not now", @ToAssistant("Don't order it"), "secondary")])
+later = Buttons([Button("Remind me")])"#;
+
+#[test]
+fn a_press_says_when_nothing_is_ticked() {
+    let (p, mut store, c) = card(RESTOCK);
+    let Component::Form(f) = &children(&c.root)[2] else {
+        panic!()
+    };
+    let Component::Buttons(outside) = &children(&c.root)[3] else {
+        panic!()
+    };
+    let none = json!({"restock": {"extras": {"value": {"gloves": false, "tape": false}}}});
+    for (b, words) in [
+        (0, "Order it, with the extras I ticked"),
+        (1, "Don't order it"),
+    ] {
+        let b = &f.buttons.buttons[b];
+        let got = sent(&p.act(&b.action, &b.label, Some("restock"), &mut store));
+        assert_eq!(got, (words.into(), json!({"form restock": none})));
+    }
+    // A button outside the form says it too, among the card's state.
+    let b = &outside.buttons[0];
+    let got = sent(&p.act(&b.action, &b.label, None, &mut store));
+    assert_eq!(got, ("Remind me".into(), json!({"form": none})));
+    // One ticked: that one, and the other still not.
+    store.set_field(
+        Some("restock"),
+        None,
+        "extras",
+        json!({"gloves": true, "tape": false}),
+    );
+    let b = &f.buttons.buttons[0];
+    let got = sent(&p.act(&b.action, &b.label, Some("restock"), &mut store)).1;
+    assert_eq!(
+        got["form restock"]["restock"]["extras"]["value"],
+        json!({"gloves": true, "tape": false})
+    );
+}
+
+/// Every kind of field nobody has touched is told as it's drawn: what it starts as when it
+/// starts set, and plainly empty when it doesn't.
+#[test]
+fn a_press_tells_every_untouched_field_as_it_is_drawn() {
+    let (p, mut store, c) = card(&sample("form-inputs"));
+    let Component::Form(f) = &children(&c.root)[0] else {
+        panic!()
+    };
+    let save = &f.buttons.buttons[0];
+    let (words, told) = sent(&p.act(&save.action, &save.label, Some("prefs"), &mut store));
+    assert_eq!(words, "Save");
+    let want = json!({
+        "site": {"value": ""},
+        "age": {"value": ""},
+        "code": {"value": ""},
+        "notes": {"value": ""},
+        "size": {"value": "m"},
+        "when": {"value": null},
+        "budget": {"value": [100]},
+        "topics": {"value": {"rust": true, "go": false}},
+        "plan": {"value": "free"},
+        "tools": {"value": ["figma"], "componentType": "Chips"},
+        "style": {"value": "collab", "componentType": "OptionCards"},
+    });
+    assert_eq!(told["form prefs"]["prefs"], want);
+    // From outside the form, the fields outside it as well.
+    let told = sent(&p.act(&Action::default_words(), "Go", None, &mut store)).1;
+    assert_eq!(told["form"]["prefs"], want);
+    assert_eq!(
+        told["form"]["alerts"],
+        json!({"value": {"email": true, "sms": false}})
+    );
+    assert_eq!(told["form"]["q"], json!({"value": ""}));
+}
+
+/// A field bound to a $variable is told by its own name in its form, beside the others; and one
+/// whose form the press's own first step takes away is still told.
+#[test]
+fn a_press_tells_bound_fields_and_those_it_puts_away() {
+    let src = r#"$open = true
+$size = "m"
+root = Stack([$open ? form : null])
+form = Form("ship", Buttons([Button("Save", Action([@Set($open, false), @ToAssistant("Save it")]))]), [size, gift])
+size = FormControl("Size", Select("size", [SelectItem("s", "Small"), SelectItem("m", "Medium")], "Pick one", null, $size))
+gift = FormControl("Gift", SwitchGroup("gift", [SwitchItem("Wrap it", "", "wrap")]))"#;
+    let (p, mut store, c) = card(src);
+    let Component::Form(f) = &children(&c.root)[0] else {
+        panic!()
+    };
+    let save = &f.buttons.buttons[0];
+    let want = json!({"size": {"value": "s"}, "gift": {"value": {"wrap": true}}});
+    store.set_var("$size", json!("s"));
+    store.set_field(Some("ship"), None, "gift", json!({"wrap": true}));
+    let told = sent(&p.act(&save.action, &save.label, Some("ship"), &mut store)).1;
+    assert_eq!(told, json!({"form ship": {"ship": want}}));
+    assert!(children(&p.render(&store).unwrap().root).is_empty());
+}
+
+/// What a press says is what's drawn, not what the program asked for: a value that isn't among
+/// the options, a slider's off its steps or its range, a text that's no date.
+#[test]
+fn a_press_tells_what_is_drawn_of_a_start_that_cant_be() {
+    let src = r#"root = Form("f", Buttons([Button("Go")]), [a, b, c, d, e, g, h, i])
+a = FormControl("", RadioGroup("radio", [RadioItem("One", "", "one")], "two"))
+b = FormControl("", Select("select", [SelectItem("x", "X")], "Pick", null, "y"))
+c = FormControl("", Chips("chips", "multiple", [ChipItem("x", "X")], null, ["x", "z"]))
+d = FormControl("", OptionCards("cards", "single", [OptionCard("x", "X")], null, "z"))
+e = FormControl("", Slider("stepped", "discrete", 0, 10, 2, [4.9]))
+g = FormControl("", Slider("past", "continuous", 0, 10, null, [70]))
+h = FormControl("", DatePicker("soon", "single", null, "next week"))
+i = FormControl("", DatePicker("day", "single", null, "2028-02-29"))"#;
+    let (p, mut store, c) = card(src);
+    let Component::Form(f) = &c.root else {
+        panic!()
+    };
+    assert_eq!(f.fields.len(), 8);
+    let go = &f.buttons.buttons[0];
+    let told = sent(&p.act(&go.action, &go.label, Some("f"), &mut store)).1;
+    let value = |name: &str| told["form f"]["f"][name]["value"].clone();
+    assert_eq!(value("radio"), J::Null);
+    assert_eq!(value("select"), J::Null);
+    assert_eq!(value("chips"), json!(["x"]));
+    assert_eq!(value("cards"), J::Null);
+    assert_eq!(value("stepped"), json!([4]));
+    assert_eq!(value("past"), json!([10]));
+    assert_eq!(value("soon"), J::Null);
+    assert_eq!(value("day"), json!("2028-02-29"));
+    for (day, real) in [
+        ("2026-02-29", false),
+        ("2026-13-01", false),
+        ("2026-04-31", false),
+        ("2026-12-31", true),
+    ] {
+        store.set_field(Some("f"), None, "day", json!(day));
+        let shown = f.fields[7].field.shown(&store, Some("f"));
+        assert_eq!(shown, if real { json!(day) } else { J::Null }, "{day}");
+    }
 }
 
 #[test]

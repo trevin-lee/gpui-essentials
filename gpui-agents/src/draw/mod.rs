@@ -18,10 +18,11 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_core::{Press, ScrollExt as _, Scroller};
 
-use crate::openui::{Action, ButtonVariant, Card, Cell, Component, Gap, Size, Tone};
+use crate::openui::{Action, ButtonVariant, Card, Component, Gap, Size, Tone};
 use crate::theme::{CardTheme, ToneColors};
 use crate::view::CardView;
 
+pub(crate) use crate::openui::kids;
 pub(crate) use content::{Glyph, GlyphElement};
 pub(crate) use form::field_key;
 
@@ -94,58 +95,6 @@ pub(crate) fn card(
             .into_any_element()
     } else {
         root.into_any_element()
-    }
-}
-
-/// The components under a component, each with the path segment the drawing and the
-/// preparing both use for it.
-pub(crate) fn kids(c: &Component) -> Vec<(String, &Component)> {
-    fn list<'c>(prefix: &str, items: &'c [Component]) -> Vec<(String, &'c Component)> {
-        items
-            .iter()
-            .enumerate()
-            .map(|(i, k)| (format!("{prefix}{i}"), k))
-            .collect()
-    }
-    match c {
-        Component::Stack(f) | Component::Card(f) => list("c", &f.children),
-        Component::Modal(m) => list("c", &m.children),
-        Component::Tabs(s) | Component::Accordion(s) => s
-            .iter()
-            .enumerate()
-            .flat_map(|(i, sec)| list(&format!("s{i}."), &sec.content))
-            .collect(),
-        Component::Carousel { slides, .. } => slides
-            .iter()
-            .enumerate()
-            .flat_map(|(i, s)| list(&format!("s{i}."), s))
-            .collect(),
-        Component::Table(t) => t
-            .rows
-            .iter()
-            .enumerate()
-            .flat_map(|(r, row)| {
-                row.iter()
-                    .enumerate()
-                    .flat_map(move |(c, cell)| match cell {
-                        Cell::Components(v) => list(&format!("t{r}.{c}."), v),
-                        _ => Vec::new(),
-                    })
-            })
-            .collect(),
-        Component::Cards(b) => b
-            .items
-            .iter()
-            .enumerate()
-            .flat_map(|(i, it)| {
-                let mut out: Vec<(String, &Component)> =
-                    it.header.iter().map(|h| (format!("i{i}h"), &**h)).collect();
-                out.extend(list(&format!("i{i}b"), &it.body));
-                out.extend(list(&format!("i{i}f"), &it.footer));
-                out
-            })
-            .collect(),
-        _ => Vec::new(),
     }
 }
 

@@ -145,7 +145,7 @@ impl Draw<'_, '_> {
     /// The control for a field, reading its value from the store.
     fn field(&mut self, key: &str, b: &Binding) -> AnyElement {
         let t = self.t;
-        let value = self.v.read(b);
+        let value = self.v.shown(b);
         match &b.field.input {
             Input::Text { .. } | Input::TextArea { .. } => {
                 let Some(entry) = self.v.texts.get(key) else {
@@ -168,7 +168,7 @@ impl Draw<'_, '_> {
                 placeholder,
                 ..
             } => {
-                let current = value.as_ref().and_then(Json::as_str).map(str::to_string);
+                let current = value.as_str();
                 let (k, binding) = (key.to_string(), b.clone());
                 let pick: Pick = Rc::new(move |this, v, _, cx| {
                     this.ui.select_open = None;
@@ -182,7 +182,7 @@ impl Draw<'_, '_> {
                 self.dropdown(
                     key,
                     &opts,
-                    current.as_deref(),
+                    current,
                     placeholder.as_deref().unwrap_or("Select..."),
                     pick,
                 )
@@ -210,7 +210,7 @@ impl Draw<'_, '_> {
                 };
                 let now = e.state.read(self.cx).value();
                 let shown = crate::openui::num_text(now as f64);
-                let (lo, hi) = crate::view::slider_range(*min, *max);
+                let (lo, hi) = crate::openui::slider_range(*min, *max);
                 div()
                     .w_full()
                     .min_w_0()
@@ -259,13 +259,13 @@ impl Draw<'_, '_> {
                             .flex_row()
                             .justify_between()
                             .child(self.line(
-                                crate::openui::num_text(lo as f64),
+                                crate::openui::num_text(lo),
                                 t.text.xs,
                                 t.colors.text_faint,
                                 self.regular(),
                             ))
                             .child(self.line(
-                                crate::openui::num_text(hi as f64),
+                                crate::openui::num_text(hi),
                                 t.text.xs,
                                 t.colors.text_faint,
                                 self.regular(),
@@ -273,16 +273,12 @@ impl Draw<'_, '_> {
                     )
                     .into_any_element()
             }
-            Input::CheckBoxes(items) => self.checkboxes(key, b, items, value.as_ref()),
-            Input::Radio { options, default } => {
-                let current = value
-                    .as_ref()
-                    .and_then(Json::as_str)
-                    .map(str::to_string)
-                    .or_else(|| default.clone());
+            Input::CheckBoxes(items) => self.checkboxes(key, b, items, &value),
+            Input::Radio { options, .. } => {
+                let current = value.as_str();
                 let mut col = div().w_full().min_w_0().flex().flex_col().gap(self.px(10.));
                 for (i, o) in options.iter().enumerate() {
-                    let on = current.as_deref() == Some(o.value.as_str());
+                    let on = current == Some(o.value.as_str());
                     let (k, binding, v) = (key.to_string(), b.clone(), o.value.clone());
                     let dot = div()
                         .flex_none()
@@ -314,13 +310,11 @@ impl Draw<'_, '_> {
                 }
                 col.into_any_element()
             }
-            Input::Switches { items, surface } => {
-                self.switches(key, b, items, *surface, value.as_ref())
-            }
+            Input::Switches { items, surface } => self.switches(key, b, items, *surface, &value),
             Input::Chips {
                 options, multiple, ..
             } => {
-                let chosen = chosen(value.as_ref());
+                let chosen = chosen_of(&value);
                 let mut row = div()
                     .w_full()
                     .min_w_0()
@@ -333,7 +327,7 @@ impl Draw<'_, '_> {
                     let (k, binding, v, multiple) =
                         (key.to_string(), b.clone(), o.value.clone(), *multiple);
                     let pick = self.cx.listener(move |this, _, _, cx| {
-                        let mut now = chosen_of(this.read(&binding).as_ref());
+                        let mut now = chosen_of(&this.shown(&binding));
                         let value = if multiple {
                             if !now.iter().any(|x| x == &v) {
                                 now.push(v.clone());
@@ -391,7 +385,7 @@ impl Draw<'_, '_> {
             }
             Input::OptionCards {
                 options, multiple, ..
-            } => self.option_cards(key, b, options, *multiple, value.as_ref()),
+            } => self.option_cards(key, b, options, *multiple, &value),
         }
     }
 
@@ -446,19 +440,12 @@ impl Draw<'_, '_> {
         self.on_press(press, choose).into_any_element()
     }
 
-    fn checkboxes(
-        &mut self,
-        key: &str,
-        b: &Binding,
-        items: &[Toggle],
-        value: Option<&Json>,
-    ) -> AnyElement {
+    fn checkboxes(&mut self, key: &str, b: &Binding, items: &[Toggle], value: &Json) -> AnyElement {
         let t = self.t;
         let mut col = div().w_full().min_w_0().flex().flex_col().gap(self.px(10.));
         for (i, it) in items.iter().enumerate() {
-            let on = toggled(value, it);
+            let on = toggled(value, &it.name);
             let (k, binding, name) = (key.to_string(), b.clone(), it.name.clone());
-            let items: Vec<Toggle> = items.to_vec();
             let mark = div()
                 .flex_none()
                 .size(self.px(16.))
@@ -487,14 +474,9 @@ impl Draw<'_, '_> {
                 Role::CheckBox,
                 on,
                 move |this, _, cx| {
-                    let now = this.read(&binding);
-                    let mut agg = serde_json::Map::new();
-                    for it in &items {
-                        agg.insert(it.name.clone(), Json::Bool(toggled(now.as_ref(), it)));
-                    }
-                    let flipped = !agg.get(&name).and_then(Json::as_bool).unwrap_or(false);
-                    agg.insert(name.clone(), Json::Bool(flipped));
-                    this.edit(&k, &binding, Json::Object(agg), cx);
+                    let mut all = this.shown(&binding);
+                    all[&name] = Json::Bool(!toggled(&all, &name));
+                    this.edit(&k, &binding, all, cx);
                 },
             ));
         }
@@ -507,7 +489,7 @@ impl Draw<'_, '_> {
         b: &Binding,
         items: &[Toggle],
         surface: Surface,
-        value: Option<&Json>,
+        value: &Json,
     ) -> AnyElement {
         let t = self.t;
         let mut col = div()
@@ -517,9 +499,8 @@ impl Draw<'_, '_> {
             .flex_col()
             .gap(self.px(if surface == Surface::Clear { 10. } else { 8. }));
         for (i, it) in items.iter().enumerate() {
-            let on = toggled(value, it);
+            let on = toggled(value, &it.name);
             let (k, binding, name) = (key.to_string(), b.clone(), it.name.clone());
-            let items: Vec<Toggle> = items.to_vec();
             let track = div()
                 .flex_none()
                 .w(self.px(32.))
@@ -549,14 +530,9 @@ impl Draw<'_, '_> {
                 Role::Switch,
                 on,
                 move |this, _, cx| {
-                    let now = this.read(&binding);
-                    let mut agg = serde_json::Map::new();
-                    for it in &items {
-                        agg.insert(it.name.clone(), Json::Bool(toggled(now.as_ref(), it)));
-                    }
-                    let flipped = !agg.get(&name).and_then(Json::as_bool).unwrap_or(false);
-                    agg.insert(name.clone(), Json::Bool(flipped));
-                    this.edit(&k, &binding, Json::Object(agg), cx);
+                    let mut all = this.shown(&binding);
+                    all[&name] = Json::Bool(!toggled(&all, &name));
+                    this.edit(&k, &binding, all, cx);
                 },
             );
             col = col.child(match surface {
@@ -581,10 +557,10 @@ impl Draw<'_, '_> {
         b: &Binding,
         options: &[Choice],
         multiple: bool,
-        value: Option<&Json>,
+        value: &Json,
     ) -> AnyElement {
         let t = self.t;
-        let chosen = chosen(value);
+        let chosen = chosen_of(value);
         let mut grid = div()
             .w_full()
             .min_w_0()
@@ -674,7 +650,7 @@ impl Draw<'_, '_> {
                 .child(label)
                 .children(description)
                 .on_click(self.cx.listener(move |this, _, _, cx| {
-                    let mut now = chosen_of(this.read(&binding).as_ref());
+                    let mut now = chosen_of(&this.shown(&binding));
                     let value = if multiple {
                         if !now.iter().any(|x| x == &v) {
                             now.push(v.clone());
@@ -1094,28 +1070,19 @@ fn selection(t: &crate::theme::CardTheme) -> Hsla {
     t.colors.accent.opacity(0.3)
 }
 
-/// Whether a toggle is on: the stored map's entry, else its default.
-fn toggled(value: Option<&Json>, it: &Toggle) -> bool {
-    value
-        .and_then(|v| v.get(&it.name))
-        .and_then(Json::as_bool)
-        .unwrap_or(it.checked)
+/// Whether a check box or switch is on in its field's shown value.
+fn toggled(value: &Json, name: &str) -> bool {
+    value.get(name).and_then(Json::as_bool).unwrap_or(false)
 }
 
 /// The values chosen in a chips or option cards field.
-fn chosen(value: Option<&Json>) -> Vec<String> {
-    chosen_of(value)
-}
-
-fn chosen_of(value: Option<&Json>) -> Vec<String> {
-    match value {
-        Some(Json::Array(a)) => a
-            .iter()
-            .filter_map(|x| x.as_str().map(str::to_string))
-            .collect(),
-        Some(Json::String(s)) if !s.is_empty() => vec![s.clone()],
-        _ => Vec::new(),
-    }
+fn chosen_of(value: &Json) -> Vec<String> {
+    let one = value.as_str();
+    let several = value.as_array().into_iter().flatten();
+    one.into_iter()
+        .chain(several.filter_map(Json::as_str))
+        .map(str::to_string)
+        .collect()
 }
 
 #[cfg(all(test, target_os = "macos"))]
