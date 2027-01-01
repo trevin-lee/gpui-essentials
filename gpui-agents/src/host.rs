@@ -24,7 +24,9 @@ pub trait CardHost: 'static {
 
     /// Send `text` to the agent as the user's message: what a press with @ToAssistant (or a
     /// button without an action) says, with any context and the form's values as JSON below
-    /// the words, as OpenUI's web renderer writes it.
+    /// the words, as OpenUI's web renderer writes it. Every field of the form is there as it's
+    /// drawn, changed or not ([`Field::shown`](crate::openui::Field::shown)); a press outside a
+    /// form says every field of the card.
     fn send(&self, text: &str, cx: &mut App);
 
     /// Open a web page the user pressed: what the default [`open_url`](Self::open_url) does

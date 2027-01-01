@@ -218,11 +218,18 @@ impl CardView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> CardView {
+        self.set_store(store, window, cx);
+        self
+    }
+
+    /// Puts the card in state the host kept, as when it's open somewhere else too and was changed
+    /// there: its fields show what's in the store. It tells nobody of it ([`CardEvent::Changed`]).
+    pub fn set_store(&mut self, store: Store, window: &mut Window, cx: &mut Context<Self>) {
         self.store = store;
         self.reread();
         self.sync_fields(window, cx);
         self.run_queries(cx);
-        self
+        cx.notify();
     }
 
     /// Why the card can't be shown, if it can't.
@@ -478,17 +485,14 @@ impl CardView {
         self.reread();
     }
 
-    /// A field's value: its $variable, else its entry in its form, else what was written in
-    /// its place.
-    pub(crate) fn read(&self, b: &Binding) -> Option<Json> {
-        match &b.field.value {
-            Some(Bound::Var(name)) => self.store.var(name).filter(|v| !v.is_null()),
-            Some(Bound::Fixed(v)) => self
-                .store
-                .field(b.form.as_deref(), &b.field.name)
-                .or_else(|| Some(v.clone())),
-            None => self.store.field(b.form.as_deref(), &b.field.name),
-        }
+    /// What's been put in a field ([`Field::kept`]).
+    fn read(&self, b: &Binding) -> Option<Json> {
+        b.field.kept(&self.store, b.form.as_deref())
+    }
+
+    /// A field's value as it's drawn, and as a press says it ([`Field::shown`]).
+    pub(crate) fn shown(&self, b: &Binding) -> Json {
+        b.field.shown(&self.store, b.form.as_deref())
     }
 
     pub(crate) fn write(&mut self, b: &Binding, value: Json) {
@@ -509,8 +513,7 @@ impl CardView {
 
     /// Checks a field's rules, keeping the message of the first it breaks.
     pub(crate) fn validate(&mut self, key: &str, b: &Binding) -> bool {
-        let value = self.read(b).unwrap_or(Json::Null);
-        match b.field.rules.check(&value) {
+        match b.field.rules.check(&self.shown(b)) {
             Some(msg) => {
                 self.ui.errors.insert(key.to_string(), msg);
                 false
@@ -631,7 +634,7 @@ impl CardView {
         let want: Vec<(String, f32)> = self
             .sliders
             .iter()
-            .map(|(k, e)| (k.clone(), slider_value(&e.binding, self.read(&e.binding))))
+            .map(|(k, e)| (k.clone(), slider_value(&self.shown(&e.binding))))
             .collect();
         for (key, v) in want {
             if let Some(e) = self.sliders.get(&key)
@@ -760,15 +763,13 @@ impl CardView {
                     e.binding = binding;
                     return;
                 }
-                let (lo, hi) = slider_range(*min, *max);
-                let step = step
-                    .filter(|s| s.is_finite() && *s > 0.)
-                    .map_or((hi - lo) / 100., |s| s as f32);
-                let value = slider_value(&binding, self.read(&binding));
+                let (lo, hi) = openui::slider_range(*min, *max);
+                let step = openui::slider_step(*min, *max, *step) as f32;
+                let value = slider_value(&self.shown(&binding));
                 let state = cx.new(|_| {
                     SliderState::new()
-                        .min(lo)
-                        .max(hi)
+                        .min(lo as f32)
+                        .max(hi as f32)
                         .step(step.max(f32::EPSILON))
                         .default_value(value)
                 });
@@ -1081,13 +1082,6 @@ pub(crate) fn truthy(v: &Json) -> bool {
     }
 }
 
-/// A slider's range, never empty or backwards.
-pub(crate) fn slider_range(min: f64, max: f64) -> (f32, f32) {
-    let lo = if min.is_finite() { min as f32 } else { 0. };
-    let hi = if max.is_finite() { max as f32 } else { 100. };
-    if hi > lo { (lo, hi) } else { (lo, lo + 1.) }
-}
-
 /// A date picker's two ends (the second only in a range).
 type DateEnds = (Option<chrono::NaiveDate>, Option<chrono::NaiveDate>);
 
@@ -1109,22 +1103,9 @@ fn date_ends(v: Option<Json>) -> DateEnds {
     }
 }
 
-fn slider_value(b: &Binding, v: Option<Json>) -> f32 {
-    let Input::Slider {
-        min, max, default, ..
-    } = &b.field.input
-    else {
-        return 0.;
-    };
-    let (lo, hi) = slider_range(*min, *max);
-    let n = match v {
-        Some(Json::Array(a)) => a.first().and_then(Json::as_f64),
-        Some(Json::Number(n)) => n.as_f64(),
-        _ => None,
-    }
-    .or_else(|| default.first().copied())
-    .unwrap_or(lo as f64);
-    (n as f32).clamp(lo, hi)
+/// A slider's shown value (`[n]`) as gpui-core's slider takes it.
+fn slider_value(shown: &Json) -> f32 {
+    shown.get(0).and_then(Json::as_f64).unwrap_or(0.) as f32
 }
 
 fn round_to(v: f64) -> f64 {

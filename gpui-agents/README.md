@@ -252,13 +252,13 @@ Tailwind's reset, measured in Chromium), in CSS pixels whatever the text's size:
 | `CardHost` | When |
 |---|---|
 | `theme` | Every draw. Call `CardView::refresh` when it changes. |
-| `send(text)` | A press that reaches the agent (`@ToAssistant`, or a button with no action). The text is the press's words, then any context and the form's values as JSON, as OpenUI's web renderer writes it. |
+| `send(text)` | A press that reaches the agent (`@ToAssistant`, or a button with no action). The text is the press's words, then any context and the form's values as JSON, as OpenUI's web renderer writes it, with every field of the form in it as it's drawn: a default nobody changed is a value, a box left unticked is `false`, an empty text is `""`. |
 | `open_url(link)` | Every link pressed: `@OpenUrl`, or a link in Markdown. `Link::parse` has checked it, and `link.kind()` says what it is: a web page (`http` or `https`, never with a user name or password), a phone number (`tel:`, digits and separators, no `*` or `#` service codes) or an email address (`mailto:`, with only `subject`, `body`, `cc` and `bcc` after it). Anything else is dropped. Optional: by default a web page goes to `open_link` and a phone number or an email address opens in the platform's app for it (`App::open_url`). |
 | `open_link(link)` | A web page, from the default `open_url`. |
 | `image(src, reply)` | Once per image reference. Return the bytes, `Pending` (then `reply.deliver`), or `Refused`. |
 | `icon(name)` | A Lucide icon name; return an SVG asset path. `lucide_icon` finds one in gpui-core's Lucide set, which its `Icons` asset source serves. |
 | `scroller(selector)` | Each region that scrolls sideways or clips its own text, for a host's overflow test. |
-| `changed(store)` | The card's state changed; keep `CardView::store` to restore it later with `with_store`. |
+| `changed(store)` | The card's state changed; keep `CardView::store` to restore it later with `with_store`, or to hand it to the same card open somewhere else with `set_store`. |
 | `copyable(text)` | Whether a text value is something to copy with a click or a tap (below). Optional: by default nothing is. |
 | `copied(text)` | A press copied `text` to the clipboard; show a confirmation. Optional. |
 | `call_tool(tool, args, reply)` | A `Query` or `Mutation` (below) wants a tool called. `reply.kind()` says whether a `Query` or a `Mutation` asks (refuse a Query of a tool that changes things). Return `true` and later `reply.deliver(result, cx)`, or `false` to refuse. Optional: by default every tool is refused. |

@@ -4,18 +4,92 @@
 //! content) folded into their parents, and every list, text and the tree itself capped. A
 //! component this doesn't know draws nothing ([`Component::Unknown`]).
 
-use super::action::{Action, Rules, action};
+use super::action::{Action, Rules, Store, action};
 use super::chart::{self, Bars, Chart, ChartKind, Curve, Scatter, Slices, SlicesKind};
 use super::value::{El, Obj, V, num_text};
 use super::{
     CardError, MAX_CHILDREN, MAX_COLUMNS, MAX_COMPONENTS, MAX_NESTING, MAX_ROWS, MAX_TEXT,
     MAX_TOTAL_TEXT,
 };
+use serde_json::Value as Json;
 
 /// What one OpenUI message draws.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Card {
     pub root: Component,
+}
+
+impl Card {
+    /// Every input in the card, in order, each with the name of the form it's in.
+    pub(crate) fn fields(&self) -> Vec<(Option<&str>, &Field)> {
+        fn walk<'c>(c: &'c Component, out: &mut Vec<(Option<&'c str>, &'c Field)>) {
+            match c {
+                Component::Form(f) => {
+                    out.extend(f.fields.iter().map(|fc| (Some(&*f.name), &fc.field)));
+                }
+                Component::Field(f) => out.push((None, f)),
+                _ => {}
+            }
+            for (_, kid) in kids(c) {
+                walk(kid, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.root, &mut out);
+        out
+    }
+}
+
+/// The components under a component, each with the path segment the drawing and the
+/// preparing both use for it.
+pub(crate) fn kids(c: &Component) -> Vec<(String, &Component)> {
+    fn list<'c>(prefix: &str, items: &'c [Component]) -> Vec<(String, &'c Component)> {
+        items
+            .iter()
+            .enumerate()
+            .map(|(i, k)| (format!("{prefix}{i}"), k))
+            .collect()
+    }
+    match c {
+        Component::Stack(f) | Component::Card(f) => list("c", &f.children),
+        Component::Modal(m) => list("c", &m.children),
+        Component::Tabs(s) | Component::Accordion(s) => s
+            .iter()
+            .enumerate()
+            .flat_map(|(i, sec)| list(&format!("s{i}."), &sec.content))
+            .collect(),
+        Component::Carousel { slides, .. } => slides
+            .iter()
+            .enumerate()
+            .flat_map(|(i, s)| list(&format!("s{i}."), s))
+            .collect(),
+        Component::Table(t) => t
+            .rows
+            .iter()
+            .enumerate()
+            .flat_map(|(r, row)| {
+                row.iter()
+                    .enumerate()
+                    .flat_map(move |(c, cell)| match cell {
+                        Cell::Components(v) => list(&format!("t{r}.{c}."), v),
+                        _ => Vec::new(),
+                    })
+            })
+            .collect(),
+        Component::Cards(b) => b
+            .items
+            .iter()
+            .enumerate()
+            .flat_map(|(i, it)| {
+                let mut out: Vec<(String, &Component)> =
+                    it.header.iter().map(|h| (format!("i{i}h"), &**h)).collect();
+                out.extend(list(&format!("i{i}b"), &it.body));
+                out.extend(list(&format!("i{i}f"), &it.footer));
+                out
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// An image source from a card, kept as data. The crate never loads it: the host's image
@@ -322,9 +396,9 @@ pub struct FormControl {
     pub field: Field,
 }
 
-/// An input. Its value is read and written through the store: bound ones at their $variable
-/// (Store::var, Store::set_var), the others under their form (Store::field, Store::set_field
-/// with [`Field::kind`]).
+/// An input. Its value is read with [`Field::shown`] and written through the store: bound ones
+/// at their $variable (Store::set_var), the others under their form (Store::set_field with
+/// [`Field::kind`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field {
     pub name: String,
@@ -402,9 +476,98 @@ impl Field {
         }
     }
 
+    /// What's been put in the field: its $variable's value, else its entry in its form, else
+    /// what the program wrote in its place. None when nothing has.
+    pub fn kept(&self, store: &Store, form: Option<&str>) -> Option<Json> {
+        match &self.value {
+            Some(Bound::Var(name)) => store.var(name).filter(|v| !v.is_null()),
+            Some(Bound::Fixed(v)) => store.field(form, &self.name).or_else(|| Some(v.clone())),
+            None => store.field(form, &self.name),
+        }
+    }
+
+    /// The field's value as the card draws it, touched or not: what's been put in it, else what
+    /// it starts as, else plainly empty. It's what the drawing draws from and what a press says,
+    /// so the two can't differ:
+    ///
+    /// - text: what's in it, `""` when nothing is;
+    /// - check boxes and switches: every one by name, `true` or `false`;
+    /// - a single choice (radio, select, single chips or option cards): the chosen value, `null`
+    ///   when none is; several: a list, `[]` when none are. Only what's among the options counts,
+    ///   as nothing else is drawn chosen;
+    /// - a slider: `[n]`, where its thumb is;
+    /// - a date: `"YYYY-MM-DD"`, or a range's `{from, to}`, `null` when none is picked.
+    pub fn shown(&self, store: &Store, form: Option<&str>) -> Json {
+        let kept = self.kept(store, form);
+        let one = |v: Option<&str>, options: &[Choice]| {
+            v.filter(|v| options.iter().any(|o| o.value == *v))
+                .map_or(Json::Null, Json::from)
+        };
+        match &self.input {
+            Input::Text { .. } | Input::TextArea { .. } => kept.unwrap_or_else(|| "".into()),
+            Input::CheckBoxes(items) | Input::Switches { items, .. } => {
+                let kept = kept.as_ref().and_then(Json::as_object);
+                let mut all = kept.cloned().unwrap_or_default();
+                for it in items {
+                    let on = all.get(&it.name).and_then(Json::as_bool);
+                    all.insert(it.name.clone(), on.unwrap_or(it.checked).into());
+                }
+                Json::Object(all)
+            }
+            Input::Select { options, .. } => one(kept.as_ref().and_then(Json::as_str), options),
+            Input::Radio { options, default } => {
+                let kept = kept.as_ref().and_then(Json::as_str);
+                one(kept.or(default.as_deref()), options)
+            }
+            Input::Chips {
+                options, multiple, ..
+            }
+            | Input::OptionCards {
+                options, multiple, ..
+            } => {
+                // One bound to a $variable had its default written there when the card was made.
+                let bound = matches!(self.value, Some(Bound::Var(_)));
+                let kept = kept.or_else(|| self.hydrated().filter(|_| !bound));
+                let chosen: Vec<&str> = match &kept {
+                    Some(Json::Array(a)) => a.iter().filter_map(Json::as_str).collect(),
+                    Some(Json::String(s)) => vec![s],
+                    _ => Vec::new(),
+                };
+                if *multiple || chosen.len() > 1 {
+                    chosen
+                        .into_iter()
+                        .filter(|v| options.iter().any(|o| o.value == *v))
+                        .collect()
+                } else {
+                    one(chosen.first().copied(), options)
+                }
+            }
+            Input::Slider {
+                min,
+                max,
+                step,
+                default,
+                ..
+            } => {
+                let n = match &kept {
+                    Some(Json::Array(a)) => a.first().and_then(Json::as_f64),
+                    Some(Json::Number(n)) => n.as_f64(),
+                    _ => None,
+                };
+                let n = n.or_else(|| default.first().copied());
+                serde_json::json!([thumb(*min, *max, *step, n)])
+            }
+            Input::Date { .. } => {
+                let day = |v: Option<&Json>| v.and_then(Json::as_str).is_some_and(is_day);
+                kept.filter(|v| day(Some(v)) || day(v.get("from")))
+                    .unwrap_or(Json::Null)
+            }
+        }
+    }
+
     /// The value to start from when the store has none: the default chips and option cards
-    /// write into the form as soon as they're drawn (react-ui hydrates them), so a press
-    /// carries them.
+    /// write into the form as soon as they're drawn (react-ui hydrates them), so the rest of the
+    /// card reads it.
     pub fn hydrated(&self) -> Option<serde_json::Value> {
         let (multiple, default) = match &self.input {
             Input::Chips {
@@ -424,6 +587,44 @@ impl Field {
                 .map(|d| serde_json::json!(d))
         }
     }
+}
+
+/// Where a slider's thumb is for a value (the start of its range for none): in its range, on a
+/// step of it, as gpui-core's slider fits it.
+fn thumb(min: f64, max: f64, step: Option<f64>, n: Option<f64>) -> f64 {
+    let (lo, hi) = slider_range(min, max);
+    let n = n.filter(|n| n.is_finite()).unwrap_or(lo).clamp(lo, hi);
+    let step = slider_step(min, max, step);
+    let snapped = lo + ((n - lo) / step).round() * step;
+    ((snapped * 1e6).round() / 1e6).clamp(lo, hi)
+}
+
+/// A slider's range, never empty or backwards.
+pub(crate) fn slider_range(min: f64, max: f64) -> (f64, f64) {
+    let lo = if min.is_finite() { min } else { 0. };
+    let hi = if max.is_finite() { max } else { 100. };
+    if hi > lo { (lo, hi) } else { (lo, lo + 1.) }
+}
+
+/// The step a slider moves by: its own, or a hundredth of its range.
+pub(crate) fn slider_step(min: f64, max: f64, step: Option<f64>) -> f64 {
+    let (lo, hi) = slider_range(min, max);
+    step.filter(|s| s.is_finite() && *s > 0.)
+        .unwrap_or((hi - lo) / 100.)
+}
+
+/// Whether a text is a day a date picker shows: "YYYY-MM-DD", and in the calendar.
+fn is_day(s: &str) -> bool {
+    let parts: Vec<u32> = s.split('-').filter_map(|p| p.parse().ok()).collect();
+    let [y, m, d] = parts[..] else { return false };
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let days = match m {
+        2 => 28 + leap as u32,
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => 0,
+    };
+    (1..=days).contains(&d)
 }
 
 #[derive(Clone, Debug, PartialEq)]

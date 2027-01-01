@@ -384,6 +384,99 @@ fn a_form_checks_its_rules_then_sends_its_values(cx: &mut TestAppContext) {
     assert!(host.sent.borrow()[1].starts_with("Cancel"));
 }
 
+/// The JSON under what a press sent, from the fence.
+fn told(text: &str) -> serde_json::Value {
+    let (_, json) = text.split_once("\n\n```json\n").expect("the values");
+    serde_json::from_str(json.trim_end_matches("\n```")).expect("JSON")
+}
+
+/// A form pressed with nothing touched says each field as it's drawn: what starts set is set (a
+/// required one passes its rule), what's empty is said to be. Then one box unticked: it alone
+/// changes.
+#[gpui::test]
+fn an_untouched_form_says_what_it_shows(cx: &mut TestAppContext) {
+    let host = TestHost::new(Images::Refuse);
+    let program = r#"root = Stack([form])
+form = Form("trip", Buttons([Button("Go", @ToAssistant("Go"), "primary")]), [a, b, c, d, e, f])
+a = FormControl("Seat", RadioGroup("seat", [RadioItem("Window", "", "w"), RadioItem("Aisle", "", "a")], "a", {required: true}))
+b = FormControl("Extras", CheckBoxGroup("extras", [CheckBoxItem("Bag", "", "bag", true), CheckBoxItem("Meal", "", "meal")]))
+c = FormControl("Legroom", Slider("legroom", "discrete", 0, 10, 2, [4.9]))
+d = FormControl("Alerts", SwitchGroup("alerts", [SwitchItem("Email", "", "email", true)]))
+e = FormControl("Note", Input("note", "Anything else"))
+f = FormControl("With", Chips("with", "multiple", [ChipItem("ann", "Ann"), ChipItem("bo", "Bo")], null, ["bo"]))"#;
+    let (card, cx) = open(cx, program, &host, Some(400.));
+    click(cx, "button:Go");
+    let first = told(&host.sent.borrow()[0]);
+    assert_eq!(
+        first["form trip"]["trip"],
+        json!({
+            "seat": {"value": "a"},
+            "extras": {"value": {"bag": true, "meal": false}},
+            "legroom": {"value": [4]},
+            "alerts": {"value": {"email": true}},
+            "note": {"value": ""},
+            "with": {"value": ["bo"], "componentType": "Chips"},
+        })
+    );
+    click(cx, "choice:Bag");
+    click(cx, "chip:Ann");
+    click(cx, "button:Go");
+    let second = told(&host.sent.borrow()[1]);
+    let trip = &second["form trip"]["trip"];
+    assert_eq!(
+        trip["extras"]["value"],
+        json!({"bag": false, "meal": false})
+    );
+    assert_eq!(trip["with"]["value"], json!(["bo", "ann"]));
+    assert_eq!(trip["seat"], first["form trip"]["trip"]["seat"]);
+    drop(card);
+}
+
+/// A card made again from the state its host kept, or given the state of the same card open
+/// somewhere else, shows and sends what was put in the other, without a word to its host.
+#[gpui::test]
+fn a_card_takes_the_state_its_host_kept(cx: &mut TestAppContext) {
+    let host = TestHost::new(Images::Refuse);
+    let (card, cx) = open(cx, &sample("form-inputs"), &host, Some(736.));
+    click(cx, "choice:Go");
+    click(cx, "chip:Figma");
+    let at = cx.debug_bounds("field:t:r.c0/f0.field").unwrap().center();
+    cx.simulate_click(at, Modifiers::none());
+    cx.simulate_input("https://a.example");
+    draw(cx);
+    let kept = card.read_with(cx, |c, _| c.store().clone());
+    let changes = host.changes.get();
+    let want = card.read_with(cx, |c, _| {
+        ["site", "topics", "tools", "budget"].map(|f| c.store().field(Some("prefs"), f))
+    });
+    // Back to how it began, then to what was kept.
+    let fresh = gpui_agents::openui::parse(&sample("form-inputs")).unwrap();
+    cx.update(|window, cx| card.update(cx, |c, cx| c.set_store(fresh.store(), window, cx)));
+    draw(cx);
+    cx.update(|window, cx| card.update(cx, |c, cx| c.set_store(kept, window, cx)));
+    draw(cx);
+    assert_eq!(host.changes.get(), changes, "the host was told of its own");
+    let now = card.read_with(cx, |c, _| {
+        ["site", "topics", "tools", "budget"].map(|f| c.store().field(Some("prefs"), f))
+    });
+    assert_eq!(now, want);
+    click(cx, "choice:Go");
+    assert_eq!(
+        card.read_with(cx, |c, _| c.store().field(Some("prefs"), "topics")),
+        Some(json!({"rust": true, "go": false})),
+        "a click changes what was kept"
+    );
+    // The field shows the kept text: typing goes on from it.
+    cx.simulate_click(at, Modifiers::none());
+    key(cx, "end");
+    cx.simulate_input("/b");
+    draw(cx);
+    assert_eq!(
+        card.read_with(cx, |c, _| c.store().field(Some("prefs"), "site")),
+        Some(json!("https://a.example/b"))
+    );
+}
+
 #[gpui::test]
 fn choices_write_the_store(cx: &mut TestAppContext) {
     let host = TestHost::new(Images::Refuse);

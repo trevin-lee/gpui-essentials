@@ -258,6 +258,8 @@ impl Program {
     /// Runs what was pressed: `words` are what the press says (a button's label, a card's
     /// title), `form` the form it was pressed in. $variables change in the store; what's left
     /// for the host (a message to send the agent as the user, a link to open) comes back in order.
+    /// A message says every field of the form as it's drawn ([`Field::shown`]), changed or not;
+    /// one from outside a form, every field of the card.
     pub fn act(
         &self,
         action: &Action,
@@ -278,10 +280,19 @@ impl Program {
         store: &mut Store,
         runtime: &Runtime,
     ) -> Vec<Effect> {
+        let sends = action
+            .steps
+            .iter()
+            .any(|s| matches!(s, Step::ToAssistant { .. }));
+        let card = sends
+            .then(|| self.render_with(store, runtime))
+            .and_then(Result::ok);
+        let fields = card.as_ref().map(Card::fields).unwrap_or_default();
         action::run(
             action,
             words,
             form,
+            &fields,
             store,
             &self.parsed.state,
             &self.tools(runtime),

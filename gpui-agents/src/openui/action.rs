@@ -3,11 +3,12 @@
 //! button's steps run in order: @Set and @Reset change the card's $variables, @OpenUrl opens a
 //! link (a web page over http or https, a `tel:` phone number or a `mailto:` address), and
 //! @ToAssistant sends the agent a message as the user: the words, then any context and the
-//! form's values as JSON, exactly as a web host writes it, so the agent reads a press the same
-//! from either.
+//! form's values as JSON, as a web host writes it, so the agent reads a press the same from
+//! either. One thing is added to the web's: the fields nobody changed ([`Store`]'s payload).
 
 use super::Budget;
 use super::eval::Eval;
+use super::model::Field;
 use super::syntax::Ast;
 use super::value::{
     Obj, V, from_serde, js_trim, nests_deeper, number, parse_float, to_json, to_serde,
@@ -530,17 +531,29 @@ impl Store {
         }
     }
 
-    /// The form state a press carries: its form's fields when there are any, otherwise the
-    /// whole store (react-lang's getFormPayload).
-    fn payload(&self, form: Option<&str>) -> Obj {
-        if let Some(f) = named(form)
-            && let Some(V::Obj(o)) = self.entries.get(f)
+    /// The form state a press carries: its form's fields when any was changed, otherwise the
+    /// whole store (react-lang's getFormPayload), with every field of the form (of the card, for
+    /// a press outside one) as it's drawn, by its name in its form.
+    ///
+    /// The web says only what was changed, and a field bound to a $variable only by that. An
+    /// agent then can't tell a form left as it was from answers that were lost, nor see a
+    /// default the person agreed to by leaving it, so here the press says them all.
+    fn payload(&self, form: Option<&str>, fields: &[(Option<&str>, &Field)]) -> Obj {
+        let mut all = self.clone();
+        for &(of, field) in fields {
+            if form.is_none() || named(of) == form {
+                all.set_field(of, field.kind(), &field.name, field.shown(self, of));
+            }
+        }
+        if let Some(f) = form
+            && matches!(self.entries.get(f), Some(V::Obj(_)))
+            && let Some(V::Obj(o)) = all.entries.get(f)
         {
             let mut out = Obj::new();
             out.set(f, V::Obj(o.clone()));
             return out;
         }
-        self.entries.clone()
+        all.entries
     }
 }
 
@@ -549,10 +562,14 @@ fn named(form: Option<&str>) -> Option<&str> {
     form.filter(|f| !f.is_empty())
 }
 
+/// Runs a press's steps. `fields` are the card's inputs as it stood when pressed, each with its
+/// form's name: a step that takes the form away before the message goes doesn't take its fields
+/// out of the message.
 pub(crate) fn run(
     action: &Action,
     words: &str,
     form: Option<&str>,
+    fields: &[(Option<&str>, &Field)],
     store: &mut Store,
     defaults: &Obj,
     tools: &super::tools::Tools,
@@ -591,7 +608,7 @@ pub(crate) fn run(
                     message.as_deref().unwrap_or(words),
                     context.as_ref().map(|c| &c.0),
                     form,
-                    &store.payload(form),
+                    &store.payload(form, fields),
                 );
                 if !text.is_empty() {
                     out.push(Effect::Send(text));
